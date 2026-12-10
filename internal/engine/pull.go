@@ -8,6 +8,7 @@ import (
 	"os"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/wir-drei-digital/files/internal/adapter"
 	"github.com/wir-drei-digital/files/internal/copies"
@@ -39,6 +40,8 @@ type PullReport struct {
 }
 
 type pullJob struct {
+	// path is the copy's NFC path; entry.Path is the storage's spelling.
+	path  string
 	entry adapter.Entry
 	state copies.FileState
 	// replaces is the local size this download replaces (budget).
@@ -68,7 +71,7 @@ func (a *Account) Pull(ctx context.Context, args []string, mode PullMode) (*Pull
 		if err != nil {
 			return nil, err
 		}
-		e, err := a.Adapter.Stat(ctx, p)
+		e, err := a.resolve(ctx, p)
 		if err != nil {
 			if errs.Aborts(kindOf(err)) {
 				return nil, err
@@ -99,6 +102,11 @@ func (a *Account) Pull(ctx context.Context, args []string, mode PullMode) (*Pull
 	for _, j := range jobs {
 		rep.Files++
 		rep.Bytes += j.entry.Size
+	}
+	if !mode.DryRun {
+		if err := a.rememberInvalid(rep.Results); err != nil {
+			return nil, err
+		}
 	}
 	if mode.DryRun || len(jobs) == 0 {
 		sortResults(rep.Results)
@@ -170,7 +178,7 @@ func (a *Account) planPull(entries []adapter.Entry, mode PullMode) ([]pullJob, [
 		chosen := 0
 		if len(group) > 1 {
 			for i, e := range group {
-				if rec, _, _ := a.Store.Get(e.Path); rec != nil {
+				if rec, _, _ := a.Store.Get(names.NFC(e.Path)); rec != nil && rec.RemotePath() == e.Path {
 					chosen = i
 					break
 				}
@@ -188,25 +196,26 @@ func (a *Account) planPull(entries []adapter.Entry, mode PullMode) ([]pullJob, [
 		keep = append(keep, group[chosen])
 	}
 	for _, e := range keep {
-		if e.Path != names.NFC(e.Path) {
-			results = append(results, Result{Path: e.Path, Kind: errs.InvalidName, Reason: "encoding"})
+		lp := names.NFC(e.Path)
+		if err := a.checkLocal(lp); err != nil {
+			results = append(results, fail(lp, err))
 			continue
 		}
-		if err := checkSegments(e.Path); err != nil {
-			results = append(results, fail(e.Path, err))
+		if a.pending[lp] {
+			results = append(results, Result{Path: lp, Kind: errs.OutcomeUnknown})
 			continue
 		}
-		st, err := a.Store.Classify(e.Path)
+		st, err := a.Store.Classify(lp)
 		if err != nil {
 			return nil, nil, err
 		}
-		job := pullJob{entry: e, state: st}
+		job := pullJob{path: lp, entry: e, state: st}
 		switch st.State {
 		case copies.StateUnknown:
-			results = append(results, Result{Path: e.Path, Kind: errs.InvalidName, Reason: "collision"})
+			results = append(results, Result{Path: lp, Kind: errs.InvalidName, Reason: "collision"})
 			continue
 		case copies.StateOtherAccount:
-			results = append(results, Result{Path: e.Path, Kind: errs.Refused, Reason: "other_account"})
+			results = append(results, Result{Path: lp, Kind: errs.Refused, Reason: "other_account"})
 			continue
 		case copies.StateNone, copies.StateMissing:
 		case copies.StateClean:
@@ -215,7 +224,7 @@ func (a *Account) planPull(entries []adapter.Entry, mode PullMode) ([]pullJob, [
 				if err := a.Store.Put(st.Record); err != nil {
 					return nil, nil, err
 				}
-				results = append(results, Result{Path: e.Path, Result: "unchanged", WebURL: e.WebURL})
+				results = append(results, Result{Path: lp, Result: "unchanged", WebURL: e.WebURL})
 				continue
 			}
 			job.replaces = st.Size
@@ -225,7 +234,7 @@ func (a *Account) planPull(entries []adapter.Entry, mode PullMode) ([]pullJob, [
 				if err := a.Store.Put(st.Record); err != nil {
 					return nil, nil, err
 				}
-				results = append(results, Result{Path: e.Path, Result: "kept", Reason: "modified", WebURL: e.WebURL})
+				results = append(results, Result{Path: lp, Result: "kept", State: copies.StateModified, WebURL: e.WebURL})
 				continue
 			}
 			switch {
@@ -234,13 +243,16 @@ func (a *Account) planPull(entries []adapter.Entry, mode PullMode) ([]pullJob, [
 			case mode.Theirs:
 				job.theirs = true
 			default:
-				results = append(results, Result{Path: e.Path, Kind: errs.Changed, WebURL: e.WebURL})
+				if err := a.markConflict(st.Record, errs.Changed); err != nil {
+					return nil, nil, err
+				}
+				results = append(results, Result{Path: lp, Kind: errs.Changed, WebURL: e.WebURL})
 				continue
 			}
 		case copies.StateNew:
 			// A local file nobody pulled sits where the remote one would go.
 			if !mode.Theirs {
-				results = append(results, Result{Path: e.Path, Kind: errs.Exists, WebURL: e.WebURL})
+				results = append(results, Result{Path: lp, Kind: errs.Exists, WebURL: e.WebURL})
 				continue
 			}
 			job.theirs = true
@@ -326,9 +338,12 @@ func (a *Account) runPull(ctx context.Context, jobs []pullJob) ([]Result, error)
 	return results, abort
 }
 
-// fetch downloads one file into .files/tmp, checks it, and puts it in place.
+// fetch downloads one file into .files/tmp, checks it, and places it. Right
+// before placing it looks at the local file again (by hash): if it changed
+// since the plan, the download is discarded. A file that must not exist is
+// placed exclusively, never with a plain rename.
 func (a *Account) fetch(ctx context.Context, j pullJob) (Result, error) {
-	p := j.entry.Path
+	p := j.path
 	remoteLabel, mineLabel := a.labels()
 	tmp, err := os.CreateTemp(a.Store.Meta("tmp"), "pull-*")
 	if err != nil {
@@ -337,7 +352,7 @@ func (a *Account) fetch(ctx context.Context, j pullJob) (Result, error) {
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
 	h := sha256.New()
-	e, err := a.Adapter.Download(ctx, p, io.MultiWriter(tmp, h))
+	e, err := a.Adapter.Download(ctx, j.entry.Path, io.MultiWriter(tmp, h))
 	if err != nil {
 		tmp.Close()
 		return Result{}, err
@@ -358,42 +373,126 @@ func (a *Account) fetch(ctx context.Context, j pullJob) (Result, error) {
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
 	res := Result{Path: p, Result: "ok", WebURL: e.WebURL}
-	target := a.Store.Local(p)
-	switch {
-	case j.side:
-		side := names.Side(p, remoteLabel)
-		target = a.Store.Local(side)
-		res.Side = side
-	case j.theirs:
-		mine := names.Side(p, mineLabel)
-		if !localFree(a.Store.Local(mine)) {
-			return Result{}, errs.New(errs.Refused, "local_target_taken").With("local_path", mine)
-		}
-		if err := os.Rename(a.Store.Local(p), a.Store.Local(mine)); err != nil {
-			return Result{}, errs.New(errs.LocalBusy, "open_file")
-		}
-		res.Side = mine
+	if e.Path != p {
+		res.RemotePath = e.Path
 	}
+	if err := a.stillHeld(); err != nil {
+		return Result{}, err
+	}
+	now, err := a.Store.ClassifyStrict(p)
+	if err != nil {
+		return Result{}, err
+	}
+	target := a.Store.Local(p)
 	if err := mkdirFor(target); err != nil {
 		return Result{}, roomErr(err)
 	}
-	if err := os.Rename(tmpName, target); err != nil {
-		return Result{}, errs.New(errs.LocalBusy, "open_file")
-	}
 	rec := &copies.Record{Path: p, Base: e, SHA256: sum, Size: e.Size, PulledAt: a.now(), CheckedAt: a.now()}
-	if !j.side {
-		if fi, err := os.Stat(target); err == nil {
-			rec.MTime = fi.ModTime()
+	if e.Path != p {
+		rec.Remote = e.Path
+	}
+	switch {
+	case j.side:
+		if now.State != copies.StateModified {
+			return a.discarded(j, now)
 		}
-	} else if j.state.Record != nil {
-		// The copy keeps the agent's bytes; its base is now the remote
-		// version, so the next push overwrites only what the agent merged.
-		rec.MTime = j.state.Record.MTime
+		side := names.Side(p, remoteLabel)
+		if err := placeErr(copies.Place(tmpName, a.Store.Local(side)), side); err != nil {
+			return Result{}, err
+		}
+		res.Side = side
+		// The copy keeps the agent's bytes; the record describes the
+		// storage's version, so the copy reads as modified until merged.
+		rec.SideSHA256 = sum
+	case j.theirs:
+		if now.State != j.state.State || (j.state.SHA256 != "" && now.SHA256 != j.state.SHA256) {
+			return a.discarded(j, now)
+		}
+		mine := names.Side(p, mineLabel)
+		if err := placeErr(copies.Place(target, a.Store.Local(mine)), mine); err != nil {
+			return Result{}, err
+		}
+		res.Side = mine
+		if err := placeErr(copies.Place(tmpName, target), p); err != nil {
+			return Result{}, err
+		}
+		rec.MTime = mtime(target)
+	case j.state.State == copies.StateClean:
+		if now.State != copies.StateClean {
+			return a.discarded(j, now)
+		}
+		if err := os.Rename(tmpName, target); err != nil {
+			return Result{}, errs.New(errs.LocalBusy, "open_file")
+		}
+		rec.MTime = mtime(target)
+	default: // none or missing: the name must still be free
+		if err := copies.Place(tmpName, target); err != nil {
+			if err == copies.ErrTaken {
+				return Result{Path: p, Kind: errs.Exists, WebURL: e.WebURL}, nil
+			}
+			return Result{}, roomErr(err)
+		}
+		rec.MTime = mtime(target)
 	}
 	if err := a.Store.Put(rec); err != nil {
 		return Result{}, err
 	}
 	return res, nil
+}
+
+// discarded reports a download thrown away because the local file changed
+// while it loaded.
+func (a *Account) discarded(j pullJob, now copies.FileState) (Result, error) {
+	if now.State == copies.StateModified && now.Record != nil {
+		if err := a.markConflict(now.Record, errs.Changed); err != nil {
+			return Result{}, err
+		}
+		return Result{Path: j.path, Kind: errs.Changed, WebURL: j.entry.WebURL}, nil
+	}
+	return Result{Path: j.path, Kind: errs.Exists, WebURL: j.entry.WebURL}, nil
+}
+
+func placeErr(err error, p string) error {
+	if err == nil {
+		return nil
+	}
+	if err == copies.ErrTaken {
+		return errs.New(errs.Refused, "local_target_taken").With("local_path", p)
+	}
+	return roomErr(err)
+}
+
+func mtime(path string) time.Time {
+	if fi, err := os.Stat(path); err == nil {
+		return fi.ModTime()
+	}
+	return time.Time{}
+}
+
+// markConflict remembers on the record that its last push or pull ended
+// with kind (changed, gone), so status counts it without the network.
+func (a *Account) markConflict(rec *copies.Record, kind string) error {
+	if rec == nil || rec.Conflict == kind {
+		return nil
+	}
+	rec.Conflict = kind
+	return a.Store.Put(rec)
+}
+
+// rememberInvalid stores how many remote names this pull could not fetch.
+func (a *Account) rememberInvalid(rs []Result) error {
+	n := 0
+	for _, r := range rs {
+		if r.Kind == errs.InvalidName {
+			n++
+		}
+	}
+	st := a.Store.LoadAccount()
+	if st.InvalidNames == n {
+		return nil
+	}
+	st.InvalidNames = n
+	return a.Store.SaveAccount(st)
 }
 
 func roomErr(err error) error {

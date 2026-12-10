@@ -9,6 +9,7 @@ import (
 	"github.com/wir-drei-digital/files/internal/adapter"
 	"github.com/wir-drei-digital/files/internal/copies"
 	"github.com/wir-drei-digital/files/internal/errs"
+	"github.com/wir-drei-digital/files/internal/names"
 )
 
 // Connection is the remembered state of the account's connection, kept in
@@ -48,7 +49,7 @@ func SaveConnection(s *copies.Store, c Connection) error {
 	return copies.WriteAtomic(s.Meta("connection.json"), s.Meta("tmp"), b)
 }
 
-// Status is the runner contract of `files status --local --json`, one per
+// Status is the supervisor contract of `files status --local --json`, one per
 // account: counts only, no paths.
 type Status struct {
 	Account      string `json:"account"`
@@ -82,12 +83,28 @@ func (a *Account) Status(ctx context.Context, remote, withPaths bool) (*Status, 
 		renamedTo[n] = true
 	}
 	behind := 0
+	st.InvalidNames = a.Store.LoadAccount().InvalidNames
 	for _, f := range ov.Files {
+		// A copy whose last push or pull ended with changed or gone stays a
+		// conflict until the next success, without asking the storage.
+		if f.Record != nil && f.Record.Conflict != "" && f.State != copies.StateOtherAccount {
+			if f.State == copies.StateMissing {
+				if _, renamed := ov.Renamed[f.Path]; !renamed {
+					st.Conflicts++
+					paths["conflicts"] = append(paths["conflicts"], f.Path)
+					continue
+				}
+			} else if f.State != copies.StateClean {
+				st.Conflicts++
+				paths["conflicts"] = append(paths["conflicts"], f.Path)
+				continue
+			}
+		}
 		switch f.State {
 		case copies.StateModified:
 			st.Modified++
 			if remote {
-				if e, err := a.Adapter.Stat(ctx, f.Path); err == nil && e.Version != f.Record.Base.Version {
+				if e, err := a.Adapter.Stat(ctx, f.Record.RemotePath()); err == nil && e.Version != f.Record.Base.Version {
 					st.Conflicts++
 					paths["conflicts"] = append(paths["conflicts"], f.Path)
 					continue
@@ -104,7 +121,6 @@ func (a *Account) Status(ctx context.Context, remote, withPaths bool) (*Status, 
 			paths["new"] = append(paths["new"], f.Path)
 		case copies.StateUnknown:
 			st.Unknown++
-			st.InvalidNames++
 			paths["unknown"] = append(paths["unknown"], f.Path)
 		case copies.StateOtherAccount:
 			st.OtherAccount++
@@ -116,7 +132,7 @@ func (a *Account) Status(ctx context.Context, remote, withPaths bool) (*Status, 
 			}
 		case copies.StateClean:
 			if remote {
-				e, err := a.Adapter.Stat(ctx, f.Path)
+				e, err := a.Adapter.Stat(ctx, f.Record.RemotePath())
 				if err != nil {
 					if errs.Aborts(kindOf(err)) {
 						return nil, err
@@ -153,7 +169,12 @@ func (a *Account) Info(ctx context.Context, arg string) (*Info, error) {
 	if err != nil {
 		return nil, err
 	}
-	e, err := a.Adapter.Stat(ctx, p)
+	var e adapter.Entry
+	if rec, _, _ := a.Store.Get(p); rec != nil {
+		e, err = a.Adapter.Stat(ctx, rec.RemotePath())
+	} else {
+		e, err = a.resolve(ctx, p)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -188,10 +209,11 @@ func (a *Account) List(ctx context.Context, arg string) ([]adapter.Entry, error)
 	if err != nil {
 		return nil, err
 	}
+	dir := a.remotePath(ctx, p)
 	var out []adapter.Entry
 	cursor := ""
 	for {
-		es, next, err := a.Adapter.List(ctx, p, cursor)
+		es, next, err := a.Adapter.List(ctx, dir, cursor)
 		if err != nil {
 			return nil, err
 		}
@@ -216,4 +238,39 @@ func (a *Account) Search(ctx context.Context, text, in string, content bool) ([]
 		return nil, false, err
 	}
 	return a.Adapter.Search(ctx, adapter.Query{Text: text, In: dir, Content: content, Limit: SearchLimit})
+}
+
+// ListEntry is one item of ls: the remote entry plus, for a file with a
+// copy, the copy's state and when it was last checked.
+type ListEntry struct {
+	adapter.Entry
+	Copy      string     `json:"copy,omitempty"`
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
+}
+
+// ListWithCopies is List plus the local state of each file's copy.
+func (a *Account) ListWithCopies(ctx context.Context, arg string) ([]ListEntry, error) {
+	es, err := a.List(ctx, arg)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ListEntry, 0, len(es))
+	for _, e := range es {
+		le := ListEntry{Entry: e}
+		if !e.IsDir() {
+			if st, err := a.Store.Classify(names.NFC(e.Path)); err == nil && st.Record != nil && st.State != copies.StateUnknown {
+				le.Copy = st.State
+				if st.State == copies.StateClean && st.Record.Base.Version != e.Version {
+					le.Copy = "behind"
+				}
+				if st.State == copies.StateModified && st.Record.Base.Version != e.Version {
+					le.Copy = "conflict"
+				}
+				t := st.Record.CheckedAt
+				le.CheckedAt = &t
+			}
+		}
+		out = append(out, le)
+	}
+	return out, nil
 }

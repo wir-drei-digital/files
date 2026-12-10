@@ -31,8 +31,15 @@ type FileState struct {
 	Size   int64
 }
 
-// Classify looks at one remote path locally.
-func (s *Store) Classify(remote string) (FileState, error) {
+// Classify looks at one path locally. It trusts an unchanged size and mtime,
+// which is good enough for counting; before replacing or deleting a local
+// file use ClassifyStrict.
+func (s *Store) Classify(remote string) (FileState, error) { return s.classify(remote, false) }
+
+// ClassifyStrict always hashes the local file.
+func (s *Store) ClassifyStrict(remote string) (FileState, error) { return s.classify(remote, true) }
+
+func (s *Store) classify(remote string, strict bool) (FileState, error) {
 	fsx := FileState{Path: remote}
 	rec, twin, err := s.Get(remote)
 	if err != nil {
@@ -55,7 +62,7 @@ func (s *Store) Classify(remote string) (FileState, error) {
 	case !exists:
 		fsx.State = StateMissing
 	default:
-		if fi.Size() == rec.Size && fi.ModTime().Equal(rec.MTime) {
+		if !strict && fi.Size() == rec.Size && fi.ModTime().Equal(rec.MTime) {
 			fsx.State, fsx.SHA256, fsx.Size = StateClean, rec.SHA256, rec.Size
 			return fsx, nil
 		}

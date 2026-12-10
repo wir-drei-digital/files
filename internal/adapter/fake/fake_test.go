@@ -19,6 +19,7 @@ func TestConformance(t *testing.T) {
 		return conformance.Env{
 			Adapter: f, Human: human{f}, Root: "t",
 			LoseNextReply: func() { f.LoseNextReply = true },
+			Edit:          func(p string) { f.SetEditing(p, "editing") },
 		}
 	})
 }

@@ -147,3 +147,29 @@ func TestConcurrentStaleTakeover(t *testing.T) {
 		}
 	}
 }
+
+// The heartbeat keeps a long holder fresh; a holder that lost the lock to a
+// takeover sees it.
+func TestHoldHeartbeatAndTakeover(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "account.lock")
+	l, err := Hold(context.Background(), path, time.Second, 200*time.Millisecond, 20*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(400 * time.Millisecond)
+	if _, err := Acquire(context.Background(), path, 50*time.Millisecond, 200*time.Millisecond, nil); err == nil {
+		t.Fatal("a fresh holder was taken over")
+	}
+	if !l.Held() {
+		t.Fatal("holder lost its lock")
+	}
+	// Simulate a suspended holder: someone else now owns the file.
+	os.WriteFile(path, []byte("1 other"), 0o600)
+	if l.Held() {
+		t.Fatal("Held true after takeover")
+	}
+	l.Release()
+	if b, _ := os.ReadFile(path); string(b) != "1 other" {
+		t.Fatal("release removed someone else's lock")
+	}
+}

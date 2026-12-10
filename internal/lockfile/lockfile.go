@@ -85,6 +85,61 @@ func Acquire(ctx context.Context, path string, wait, stale time.Duration, sleep 
 	}
 }
 
+// Lock is a lock held for a long command. A heartbeat touches the file while
+// it is held, so a long holder never looks stale; Held tells whether the lock
+// still carries the holder's nonce (a holder that was suspended past the
+// stale time may have lost it to a takeover).
+type Lock struct {
+	path, content string
+	stop          chan struct{}
+	done          chan struct{}
+}
+
+// Hold takes the lock like Acquire and keeps it fresh every beat until
+// Release.
+func Hold(ctx context.Context, path string, wait, stale, beat time.Duration) (*Lock, error) {
+	release, err := Acquire(ctx, path, wait, stale, nil)
+	if err != nil {
+		return nil, err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	l := &Lock{path: path, content: string(b), stop: make(chan struct{}), done: make(chan struct{})}
+	go func() {
+		defer close(l.done)
+		t := time.NewTicker(beat)
+		defer t.Stop()
+		for {
+			select {
+			case <-l.stop:
+				return
+			case <-t.C:
+				if l.Held() {
+					now := time.Now()
+					os.Chtimes(path, now, now)
+				}
+			}
+		}
+	}()
+	return l, nil
+}
+
+// Held reports whether the lock file still carries this holder's nonce.
+func (l *Lock) Held() bool {
+	b, err := os.ReadFile(l.path)
+	return err == nil && string(b) == l.content
+}
+
+// Release stops the heartbeat and removes the lock if it is still ours.
+func (l *Lock) Release() {
+	close(l.stop)
+	<-l.done
+	releaseIfOurs(l.path, l.content)
+}
+
 // releaseIfOurs removes the lock only while it still carries our content.
 // If it was taken over after we went stale, it is no longer ours to remove.
 func releaseIfOurs(path, content string) {

@@ -98,7 +98,27 @@ func TestHumanChangeIsNeverOverwritten(t *testing.T) {
 	if read(t, a, "Brand/Angebot (remote).txt") != "human" {
 		t.Fatal("side file content")
 	}
+	// Pushing before the merge is refused: the base is the person's
+	// version now, so the agent's unmerged bytes would replace it.
+	rep, err = a.Push(ctx, []string{"Brand"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := one(t, rep.Results, "Brand/Angebot.txt"); r.Reason != "unmerged_side" {
+		t.Fatalf("want unmerged_side, got %+v", r)
+	}
 	write(t, a, "Brand/Angebot.txt", "human+agent")
+	// A folder drop removes the untouched side file, and only that.
+	drep, err := a.Drop(ctx, []string{"Brand/Angebot (remote).txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := one(t, drep.Results, "Brand/Angebot (remote).txt"); r.Result != "ok" {
+		t.Fatalf("drop side: %+v", drep.Results)
+	}
+	if read(t, a, "Brand/Angebot.txt") != "human+agent" {
+		t.Fatal("drop touched the copy")
+	}
 	rep, err = a.Push(ctx, []string{"Brand"}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -465,5 +485,279 @@ func TestStatusAndInfo(t *testing.T) {
 	in, err := a.Info(ctx, "Brand/B.txt")
 	if err != nil || in.Copy != "behind" || in.CheckedAt == nil || in.WebURL == "" {
 		t.Fatalf("%+v %v", in, err)
+	}
+}
+
+// A person saves between a write and a later read: a reply without a
+// version must not make their save the base.
+func TestWriteWithoutVersionKeepsBase(t *testing.T) {
+	a, f := setup(t)
+	f.Put("Brand/A.txt", "v1")
+	if _, err := a.Pull(ctx, []string{"Brand/A.txt"}, PullMode{}); err != nil {
+		t.Fatal(err)
+	}
+	write(t, a, "Brand/A.txt", "agent")
+	f.NoVersionInReply = true
+	rep, err := a.Push(ctx, []string{"Brand/A.txt"}, false)
+	if err != nil || one(t, rep.Results, "Brand/A.txt").Result != "ok" {
+		t.Fatalf("push: %v %+v", err, rep)
+	}
+	f.NoVersionInReply = false
+	f.Put("Brand/A.txt", "human")
+	write(t, a, "Brand/A.txt", "agent 2")
+	rep, err = a.Push(ctx, []string{"Brand/A.txt"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := one(t, rep.Results, "Brand/A.txt"); r.Kind != errs.Changed {
+		t.Fatalf("want changed, got %+v", r)
+	}
+	if c, _ := f.Content("Brand/A.txt"); c != "human" {
+		t.Fatalf("human save lost: %q", c)
+	}
+}
+
+// A same-size edit that keeps the mtime is still seen before pull replaces
+// the copy.
+func TestPullHashesBeforeReplacing(t *testing.T) {
+	a, f := setup(t)
+	f.Put("Brand/A.txt", "aaaa")
+	if _, err := a.Pull(ctx, []string{"Brand/A.txt"}, PullMode{}); err != nil {
+		t.Fatal(err)
+	}
+	l := a.Store.Local("Brand/A.txt")
+	fi, _ := os.Stat(l)
+	os.WriteFile(l, []byte("bbbb"), 0o644)
+	os.Chtimes(l, fi.ModTime(), fi.ModTime())
+	f.Put("Brand/A.txt", "cccc")
+	rep, err := a.Pull(ctx, []string{"Brand/A.txt"}, PullMode{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := one(t, rep.Results, "Brand/A.txt"); r.Kind != errs.Changed {
+		t.Fatalf("want changed, got %+v", r)
+	}
+	if read(t, a, "Brand/A.txt") != "bbbb" {
+		t.Fatal("local edit replaced")
+	}
+}
+
+// A file that appears locally while its download runs is never replaced.
+func TestNewLocalFileDuringPullIsKept(t *testing.T) {
+	a, f := setup(t)
+	f.Put("Brand/A.txt", "remote")
+	f.BeforeDownloadReturns = func(string) {
+		os.MkdirAll(filepath.Dir(a.Store.Local("Brand/A.txt")), 0o755)
+		os.WriteFile(a.Store.Local("Brand/A.txt"), []byte("mine"), 0o644)
+	}
+	rep, err := a.Pull(ctx, []string{"Brand/A.txt"}, PullMode{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := one(t, rep.Results, "Brand/A.txt"); r.Kind != errs.Exists {
+		t.Fatalf("want exists, got %+v", r)
+	}
+	if read(t, a, "Brand/A.txt") != "mine" {
+		t.Fatal("local file replaced")
+	}
+}
+
+// A copy edited while its new version downloads stays.
+func TestEditDuringPullIsKept(t *testing.T) {
+	a, f := setup(t)
+	f.Put("Brand/A.txt", "v1")
+	if _, err := a.Pull(ctx, []string{"Brand/A.txt"}, PullMode{}); err != nil {
+		t.Fatal(err)
+	}
+	f.Put("Brand/A.txt", "v2")
+	f.BeforeDownloadReturns = func(string) { write(t, a, "Brand/A.txt", "agent") }
+	rep, err := a.Pull(ctx, []string{"Brand/A.txt"}, PullMode{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := one(t, rep.Results, "Brand/A.txt"); r.Kind != errs.Changed {
+		t.Fatalf("want changed, got %+v", r)
+	}
+	if read(t, a, "Brand/A.txt") != "agent" {
+		t.Fatal("edit replaced")
+	}
+}
+
+// Side files: an edited storage-side file and the agent's own version
+// survive a folder drop; a second --side waits for the first to go.
+func TestSideFilesSurviveFolderDrop(t *testing.T) {
+	a, f := setup(t)
+	f.Put("Brand/A.txt", "v1")
+	f.Put("Brand/B.txt", "v1")
+	if _, err := a.Pull(ctx, []string{"Brand"}, PullMode{}); err != nil {
+		t.Fatal(err)
+	}
+	write(t, a, "Brand/A.txt", "agent A")
+	write(t, a, "Brand/B.txt", "agent B")
+	f.Put("Brand/A.txt", "human A")
+	f.Put("Brand/B.txt", "human B")
+	if _, err := a.Pull(ctx, []string{"Brand/A.txt"}, PullMode{Side: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Pull(ctx, []string{"Brand/B.txt"}, PullMode{Theirs: true}); err != nil {
+		t.Fatal(err)
+	}
+	// The agent merges into the side file by mistake.
+	write(t, a, "Brand/A (remote).txt", "merged here")
+	f.Put("Brand/A.txt", "human A2")
+	rep, err := a.Pull(ctx, []string{"Brand/A.txt"}, PullMode{Side: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := one(t, rep.Results, "Brand/A.txt"); r.Reason != "local_target_taken" {
+		t.Fatalf("second --side: %+v", r)
+	}
+	drep, err := a.Drop(ctx, []string{"Brand"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"Brand/A (remote).txt", "Brand/B (mine).txt"} {
+		if r := one(t, drep.Results, p); r.Reason != "modified_copy" {
+			t.Fatalf("%s: %+v", p, r)
+		}
+	}
+	if read(t, a, "Brand/A (remote).txt") != "merged here" || read(t, a, "Brand/B (mine).txt") != "agent B" {
+		t.Fatal("side file lost")
+	}
+	// Named explicitly, the agent's own version goes.
+	drep, err = a.Drop(ctx, []string{"Brand/B (mine).txt"})
+	if err != nil || one(t, drep.Results, "Brand/B (mine).txt").Result != "ok" {
+		t.Fatalf("named drop: %v %+v", err, drep)
+	}
+}
+
+// A real document whose name looks like a side file is a normal copy.
+func TestSideLikeNameWithRecordIsACopy(t *testing.T) {
+	a, f := setup(t)
+	f.Put("Brand/Offer (remote).txt", "v1")
+	f.Put("Brand/Offer.txt", "v1")
+	if _, err := a.Pull(ctx, []string{"Brand"}, PullMode{}); err != nil {
+		t.Fatal(err)
+	}
+	write(t, a, "Brand/Offer (remote).txt", "edited")
+	write(t, a, "Brand/Offer.txt", "edited too")
+	rep, err := a.Push(ctx, []string{"Brand"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"Brand/Offer (remote).txt", "Brand/Offer.txt"} {
+		if r := one(t, rep.Results, p); r.Result != "ok" {
+			t.Fatalf("%s: %+v", p, r)
+		}
+	}
+}
+
+// An NFD name from a Mac client becomes an NFC copy; push writes back to the
+// storage's own spelling.
+func TestNFDNameRoundTrip(t *testing.T) {
+	a, f := setup(t)
+	nfd := "Brand/Offerte Müller.txt"
+	nfc := "Brand/Offerte Müller.txt"
+	f.PutRaw(nfd, "v1")
+	rep, err := a.Pull(ctx, []string{"Brand"}, PullMode{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := one(t, rep.Results, nfc); r.Result != "ok" || r.RemotePath != nfd {
+		t.Fatalf("pull: %+v", rep.Results)
+	}
+	write(t, a, nfc, "agent")
+	prep, err := a.Push(ctx, []string{nfc}, false)
+	if err != nil || one(t, prep.Results, nfc).Result != "ok" {
+		t.Fatalf("push: %v %+v", err, prep)
+	}
+	if c, _ := f.Content(nfd); c != "agent" {
+		t.Fatalf("written to the wrong name: %v", f.Paths())
+	}
+	if _, ok := f.Content(nfc); ok {
+		t.Fatal("an NFC twin was created")
+	}
+	if _, err := a.Info(ctx, nfc); err != nil {
+		t.Fatalf("info by NFC: %v", err)
+	}
+}
+
+// status --local counts a conflict from the last push without the network.
+func TestStatusRemembersConflicts(t *testing.T) {
+	a, f := setup(t)
+	f.Put("Brand/A.txt", "v1")
+	f.Put("Brand/B.txt", "v1")
+	if _, err := a.Pull(ctx, []string{"Brand"}, PullMode{}); err != nil {
+		t.Fatal(err)
+	}
+	write(t, a, "Brand/A.txt", "agent")
+	write(t, a, "Brand/B.txt", "agent")
+	f.Put("Brand/A.txt", "human")
+	if _, err := a.Push(ctx, []string{"Brand/A.txt"}, false); err != nil {
+		t.Fatal(err)
+	}
+	st, err := a.Status(ctx, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Conflicts != 1 || st.Modified != 1 {
+		t.Fatalf("want 1 conflict and 1 modified, got %+v", st)
+	}
+	// Giving up: remove the file, drop the copy; the conflict is gone.
+	os.Remove(a.Store.Local("Brand/A.txt"))
+	if _, err := a.Drop(ctx, []string{"Brand/A.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := a.Status(ctx, false, false); st.Conflicts != 0 {
+		t.Fatalf("conflict stayed: %+v", st)
+	}
+}
+
+// When the journal cannot be cleared up, commands on that path end with
+// outcome_unknown and send nothing.
+func TestUnclearedOpBlocksThePath(t *testing.T) {
+	a, f := setup(t)
+	f.Put("Brand/A.txt", "v1")
+	if _, err := a.Pull(ctx, []string{"Brand/A.txt"}, PullMode{}); err != nil {
+		t.Fatal(err)
+	}
+	write(t, a, "Brand/A.txt", "agent")
+	f.Fail["Replace"] = errs.New(errs.OutcomeUnknown, "")
+	if _, err := a.Push(ctx, []string{"Brand/A.txt"}, false); err != nil {
+		t.Fatal(err)
+	}
+	f.Fail["Reconcile"] = errs.New(errs.Transport, "network")
+	writes := len(f.Writes)
+	rep, err := a.Push(ctx, []string{"Brand/A.txt"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := one(t, rep.Results, "Brand/A.txt"); r.Kind != errs.OutcomeUnknown {
+		t.Fatalf("want outcome_unknown, got %+v", r)
+	}
+	if len(f.Writes) != writes {
+		t.Fatal("a write went out")
+	}
+}
+
+// A new file next to a twin with another case is a collision.
+func TestPushNewTwinIsCollision(t *testing.T) {
+	a, f := setup(t)
+	f.Put("Brand/offer.txt", "v1")
+	write(t, a, "Brand/Offer.txt", "agent")
+	rep, err := a.Push(ctx, []string{"Brand/Offer.txt"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := one(t, rep.Results, "Brand/Offer.txt"); r.Reason != "collision" {
+		t.Fatalf("want collision, got %+v", r)
+	}
+}
+
+// mv of a path that never existed is not_found, not gone.
+func TestMoveMissingSourceIsNotFound(t *testing.T) {
+	a, _ := setup(t)
+	if _, err := a.Move(ctx, "Brand/Nope.txt", "Brand/X.txt", false); !errs.Is(err, errs.NotFound) {
+		t.Fatalf("want not_found, got %v", err)
 	}
 }

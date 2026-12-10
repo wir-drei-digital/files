@@ -52,6 +52,9 @@ type Fake struct {
 	Fail map[string]error
 	// Writes records every write as "method path".
 	Writes []string
+	// NoVersionInReply makes writes reply with an entry without a version,
+	// like a WebDAV MOVE reply that carries no ETag.
+	NoVersionInReply bool
 }
 
 // New returns an empty fake with the account root.
@@ -392,7 +395,7 @@ func (f *Fake) Replace(_ context.Context, p string, base adapter.Entry, body ada
 	if err := f.lostReply(); err != nil {
 		return adapter.Entry{}, err
 	}
-	return f.entry(p, it), nil
+	return f.reply(p, it), nil
 }
 
 func (f *Fake) Create(_ context.Context, p string, body adapter.Body) (adapter.Entry, error) {
@@ -417,7 +420,7 @@ func (f *Fake) Create(_ context.Context, p string, body adapter.Body) (adapter.E
 	if err := f.lostReply(); err != nil {
 		return adapter.Entry{}, err
 	}
-	return f.entry(p, it), nil
+	return f.reply(p, it), nil
 }
 
 func (f *Fake) Mkdir(_ context.Context, p string) (adapter.Entry, error) {
@@ -476,13 +479,23 @@ func (f *Fake) Move(_ context.Context, src adapter.Entry, dst string) (adapter.E
 	if err := f.lostReply(); err != nil {
 		return adapter.Entry{}, err
 	}
-	return f.entry(dst, it), nil
+	return f.reply(dst, it), nil
+}
+
+func (f *Fake) reply(p string, it *item) adapter.Entry {
+	e := f.entry(p, it)
+	if f.NoVersionInReply {
+		e.Version = ""
+	}
+	return e
 }
 
 func (f *Fake) Reconcile(_ context.Context, op adapter.Op) (string, adapter.Entry, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.Requests["Reconcile"]++
+	if err := f.begin("Reconcile"); err != nil {
+		return "", adapter.Entry{}, err
+	}
 	switch op.Type {
 	case "create", "replace":
 		it, ok := f.items[op.Path]

@@ -45,6 +45,9 @@ type app struct {
 	open      Opener
 	freeBytes func(string) (int64, error)
 	now       func() time.Time
+
+	// started is set once a command's own code runs.
+	started bool
 }
 
 // Execute is the process entry point; it returns the exit code.
@@ -101,6 +104,10 @@ func (a *app) renderError(err error) int {
 	e := errs.As(err)
 	if e == nil {
 		e = errs.New(errs.Usage, "").Msg("%s", err.Error())
+		if a.started {
+			// Something may have been sent: never claim "nothing was sent".
+			e = errs.New(errs.Server, "unexpected").Msg("%s", err.Error())
+		}
 		if err == context.Canceled {
 			e = errs.New(errs.Transport, "network").Msg("interrupted")
 		}

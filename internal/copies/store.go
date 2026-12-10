@@ -31,8 +31,11 @@ const MetaDir = ".files"
 
 // Record is the state of one copy.
 type Record struct {
-	// Path is the remote path, exactly (bytes, case, NFC).
+	// Path is the copy's path in NFC: the local name and the key.
 	Path string `json:"path"`
+	// Remote is the storage's exact spelling where it differs from Path (an
+	// NFD name written by a Mac client); calls to the storage use it.
+	Remote string `json:"remote_path,omitempty"`
 	// Base is the remote entry the copy was pulled from.
 	Base adapter.Entry `json:"base"`
 	// SHA256 and Size describe the local bytes as pulled or pushed.
@@ -45,6 +48,22 @@ type Record struct {
 	CheckedAt time.Time `json:"checked_at"`
 	// Account guards against a copy carried over from another account.
 	Account string `json:"account"`
+	// Conflict is the kind the last push or pull of this copy ended with
+	// (changed, gone), cleared by the next success. status counts it
+	// without asking the storage.
+	Conflict string `json:"conflict,omitempty"`
+	// SideSHA256 is the hash of the storage-side file (remote) written next
+	// to the copy by pull --side; drop removes that file unasked only while
+	// it still has this hash.
+	SideSHA256 string `json:"side_sha256,omitempty"`
+}
+
+// RemotePath is the path to address the storage with.
+func (r *Record) RemotePath() string {
+	if r.Remote != "" {
+		return r.Remote
+	}
+	return r.Path
 }
 
 // Store is the local side of one account.
@@ -213,4 +232,74 @@ func (s *Store) CleanTmp() {
 	for _, e := range ents {
 		os.RemoveAll(s.Meta("tmp", e.Name()))
 	}
+}
+
+// ErrTaken is returned by Place when the target exists.
+var ErrTaken = errors.New("local target taken")
+
+// Place moves the file at from to a target that must not exist. It links,
+// which fails on an existing name, and removes from; where the file system
+// has no hard links it creates the target with O_EXCL and copies. It never
+// replaces a file.
+func Place(from, to string) error {
+	if err := os.Link(from, to); err == nil {
+		os.Remove(from)
+		return nil
+	} else if errors.Is(err, fs.ErrExist) {
+		return ErrTaken
+	}
+	dst, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return ErrTaken
+	}
+	if err != nil {
+		return err
+	}
+	src, err := os.Open(from)
+	if err != nil {
+		dst.Close()
+		os.Remove(to)
+		return err
+	}
+	defer src.Close()
+	if _, err := io.Copy(dst, src); err != nil {
+		dst.Close()
+		os.Remove(to)
+		return err
+	}
+	if err := dst.Sync(); err != nil {
+		dst.Close()
+		os.Remove(to)
+		return err
+	}
+	if err := dst.Close(); err != nil {
+		os.Remove(to)
+		return err
+	}
+	os.Remove(from)
+	return nil
+}
+
+// AccountState is remembered per account in .files/account.json.
+type AccountState struct {
+	// InvalidNames counts remote names the last pull could not fetch.
+	InvalidNames int `json:"invalid_names"`
+}
+
+// LoadAccount reads the account state; a missing file is empty.
+func (s *Store) LoadAccount() AccountState {
+	var st AccountState
+	if b, err := os.ReadFile(s.Meta("account.json")); err == nil {
+		json.Unmarshal(b, &st)
+	}
+	return st
+}
+
+// SaveAccount writes the account state.
+func (s *Store) SaveAccount(st AccountState) error {
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return WriteAtomic(s.Meta("account.json"), s.Meta("tmp"), b)
 }

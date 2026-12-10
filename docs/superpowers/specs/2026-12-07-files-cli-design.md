@@ -1,7 +1,7 @@
 # files CLI: Design
 
 **Date:** 2026-12-07 (written 2026-12-10)
-**Status:** Draft, awaiting approval
+**Status:** Approved 10.12.2026
 
 ## Goal
 

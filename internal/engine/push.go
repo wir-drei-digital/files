@@ -5,7 +5,9 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path"
 	"syscall"
+	"time"
 
 	"github.com/wir-drei-digital/files/internal/adapter"
 	"github.com/wir-drei-digital/files/internal/copies"
@@ -135,15 +137,20 @@ func (a *Account) pushOne(ctx context.Context, t pushTarget, newFiles bool, ov *
 		}
 		return Result{}, false, nil
 	}
-	if names.IsSide(p) {
-		if t.explicit {
-			return Result{Path: p, Kind: errs.Refused, Reason: "side_copy"}, false, nil
-		}
-		return Result{}, false, nil
+	if a.pending[p] {
+		return Result{Path: p, Kind: errs.OutcomeUnknown}, false, nil
 	}
 	st, err := a.Store.Classify(p)
 	if err != nil {
 		return Result{}, false, err
+	}
+	// A side-named file without a record is a side file; with a record it
+	// is a copy of a real document of that name.
+	if _, _, side := names.SideOwner(p); side && st.Record == nil {
+		if t.explicit {
+			return Result{Path: p, Kind: errs.Refused, Reason: "side_copy"}, false, nil
+		}
+		return Result{}, false, nil
 	}
 	switch st.State {
 	case copies.StateClean:
@@ -162,13 +169,43 @@ func (a *Account) pushOne(ctx context.Context, t pushTarget, newFiles bool, ov *
 		if err := checkSegments(p); err != nil {
 			return fail(p, err), false, nil
 		}
+		if t, err := a.twin(ctx, p, ""); err != nil {
+			if errs.Aborts(kindOf(err)) {
+				return Result{}, false, err
+			}
+			return fail(p, err), false, nil
+		} else if t != "" {
+			return Result{Path: p, Kind: errs.InvalidName, Reason: "collision", Details: map[string]any{"with": t}}, false, nil
+		}
 		r, err := a.write(ctx, p, nil)
 		return r, false, abortOnly(err)
 	case copies.StateModified:
+		if side := a.unmergedSide(p); side != "" {
+			return Result{Path: p, Kind: errs.Refused, Reason: "unmerged_side", Details: map[string]any{"side": side}}, false, nil
+		}
 		r, err := a.write(ctx, p, st.Record)
+		if r.Kind == errs.Changed || r.Kind == errs.Gone {
+			if mErr := a.markConflict(st.Record, r.Kind); mErr != nil {
+				return Result{}, false, mErr
+			}
+		}
 		return r, false, abortOnly(err)
 	}
 	return Result{Path: p, Result: "unchanged"}, false, nil
+}
+
+// unmergedSide returns a storage-side file (remote, Ablage) without a record
+// next to p, or "".
+func (a *Account) unmergedSide(p string) string {
+	for _, side := range names.StorageSides(p) {
+		if localFree(a.Store.Local(side)) {
+			continue
+		}
+		if rec, _, _ := a.Store.Get(side); rec == nil {
+			return side
+		}
+	}
+	return ""
 }
 
 // abortOnly passes on only the errors that end the whole call.
@@ -195,11 +232,24 @@ func (a *Account) write(ctx context.Context, p string, rec *copies.Record) (Resu
 	if err != nil {
 		return fail(p, err), nil
 	}
+	if err := a.stillHeld(); err != nil {
+		snap.Close()
+		os.Remove(snap.Name())
+		return fail(p, err), err
+	}
 	defer func() { snap.Close(); os.Remove(snap.Name()) }()
 	if max := a.Adapter.Capabilities().MaxSingleUpload; max > 0 && size > max && !a.Adapter.Capabilities().Chunked {
 		return Result{Path: p, Kind: errs.Refused, Reason: "too_large"}, nil
 	}
-	op := adapter.Op{ID: copies.NewOpID(), Type: "create", Path: p, Size: size, SHA256: sum, Started: a.now()}
+	remote := p
+	if rec != nil {
+		remote = rec.RemotePath()
+	} else if d := names.Dir(p); d != "" {
+		if rd := a.remotePath(ctx, d); rd != d {
+			remote = path.Join(rd, names.Base(p))
+		}
+	}
+	op := adapter.Op{ID: copies.NewOpID(), Type: "create", Path: remote, Size: size, SHA256: sum, Started: a.now()}
 	if rec != nil {
 		op.Type = "replace"
 		b := rec.Base
@@ -211,9 +261,9 @@ func (a *Account) write(ctx context.Context, p string, rec *copies.Record) (Resu
 	body := fileBody{snap, size}
 	var e adapter.Entry
 	if rec != nil {
-		e, err = a.Adapter.Replace(ctx, p, rec.Base, body)
+		e, err = a.Adapter.Replace(ctx, remote, rec.Base, body)
 	} else {
-		e, err = a.Adapter.Create(ctx, p, body)
+		e, err = a.Adapter.Create(ctx, remote, body)
 	}
 	if err != nil {
 		if kindOf(err) != errs.OutcomeUnknown {
@@ -226,16 +276,28 @@ func (a *Account) write(ctx context.Context, p string, rec *copies.Record) (Resu
 		}
 		return r, err
 	}
-	if err := a.settle(p, e, sum, size); err != nil {
+	if err := a.settle(p, rec, e, sum, size); err != nil {
 		return fail(p, err), nil
 	}
 	a.Store.End(op)
 	return Result{Path: p, Result: "ok", WebURL: e.WebURL}, nil
 }
 
-// settle records that the remote now holds the bytes with sum.
-func (a *Account) settle(p string, e adapter.Entry, sum string, size int64) error {
+// settle records that the remote now holds the bytes with sum. The entry
+// must come from the write itself; an entry without a version means the
+// adapter could not tell which version holds these bytes: the old base stays
+// (the next pull decides), and a new file gets no record.
+func (a *Account) settle(p string, old *copies.Record, e adapter.Entry, sum string, size int64) error {
+	if e.Version == "" {
+		if old == nil {
+			return nil
+		}
+		e = old.Base
+	}
 	rec := &copies.Record{Path: p, Base: e, SHA256: sum, Size: size, PulledAt: a.now(), CheckedAt: a.now()}
+	if e.Path != p {
+		rec.Remote = e.Path
+	}
 	// Keep the mtime shortcut only when the file still holds what went out.
 	if cur, n, err := copies.Hash(a.Store.Local(p)); err == nil && cur == sum && n == size {
 		if fi, err := os.Stat(a.Store.Local(p)); err == nil {
@@ -248,6 +310,10 @@ func (a *Account) settle(p string, e adapter.Entry, sum string, size int64) erro
 // snapshot copies the local file into .files/tmp so the upload sends one
 // stable version even while an editor keeps saving.
 func (a *Account) snapshot(p string) (*os.File, string, int64, error) {
+	before, err := os.Stat(a.Store.Local(p))
+	if err != nil {
+		return nil, "", 0, errs.New(errs.LocalBusy, "open_file")
+	}
 	src, err := os.Open(a.Store.Local(p))
 	if err != nil {
 		return nil, "", 0, errs.New(errs.LocalBusy, "open_file")
@@ -273,39 +339,72 @@ func (a *Account) snapshot(p string) (*os.File, string, int64, error) {
 		os.Remove(dst.Name())
 		return nil, "", 0, err
 	}
+	// An editor writing in place while we copied leaves a torn snapshot.
+	if after, err := os.Stat(a.Store.Local(p)); err != nil || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) || size != before.Size() {
+		dst.Close()
+		os.Remove(dst.Name())
+		return nil, "", 0, errs.New(errs.LocalBusy, "open_file")
+	}
 	return dst, sum, size, nil
 }
 
+// requestTimeout bounds one request; an op without an upload to abandon
+// counts as not arrived only once this much time has passed since it
+// started, because a slow request could still land until then.
+const requestTimeout = 240 * time.Second
+
 // reconcile clears up writes and moves that got no reply. It returns the
-// paths whose write turned out to have arrived.
+// paths whose write turned out to have arrived. Paths whose op cannot be
+// cleared up yet go into a.pending: commands on them end with
+// outcome_unknown.
 func (a *Account) reconcile(ctx context.Context) (map[string]adapter.Entry, error) {
+	a.pending = map[string]bool{}
 	ops, err := a.Store.Pending()
 	if err != nil {
 		return nil, err
 	}
 	written := map[string]adapter.Entry{}
 	for _, op := range ops {
+		local := names.NFC(op.Path)
+		hold := func() {
+			a.pending[local] = true
+			if op.Dest != "" {
+				a.pending[names.NFC(op.Dest)] = true
+			}
+		}
 		outcome, e, err := a.Adapter.Reconcile(ctx, op)
 		if err != nil {
 			if errs.Aborts(kindOf(err)) {
 				return nil, err
 			}
-			continue // try again next time
+			hold()
+			continue
 		}
 		if outcome == adapter.Arrived {
 			switch op.Type {
 			case "create", "replace":
-				if err := a.settle(op.Path, e, op.SHA256, op.Size); err != nil {
+				old, _, _ := a.Store.Get(local)
+				if err := a.settle(local, old, e, op.SHA256, op.Size); err != nil {
 					return nil, err
 				}
-				written[op.Path] = e
+				written[local] = e
 			case "move":
-				if err := a.moveLocal(op.Path, op.Dest, e); err != nil {
+				if err := a.moveLocal(local, names.NFC(op.Dest), e); err != nil {
+					if kindOf(err) == errs.Refused || kindOf(err) == errs.LocalBusy {
+						hold()
+						continue
+					}
 					return nil, err
 				}
 			}
 		} else {
-			if err := a.Adapter.Abandon(ctx, op); err != nil {
+			if op.Upload != "" {
+				if err := a.Adapter.Abandon(ctx, op); err != nil {
+					hold()
+					continue
+				}
+			} else if a.now().Sub(op.Started) < requestTimeout {
+				hold()
 				continue
 			}
 		}

@@ -94,6 +94,21 @@ func Reserved(seg string) bool {
 	return false
 }
 
+// Unsafe reports a segment that could lead outside the copies root or that
+// no file system takes: empty, "." or "..", a backslash, a control character.
+// Such a remote name is never written locally.
+func Unsafe(seg string) bool {
+	if seg == "" || seg == "." || seg == ".." || strings.ContainsRune(seg, '\\') {
+		return true
+	}
+	for _, r := range seg {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 // Scratch reports a file name that push never takes along: office lock
 // files, editor swap files, OS metadata.
 func Scratch(name string) bool {
@@ -138,6 +153,30 @@ func IsSide(p string) bool {
 	}
 	return false
 }
+
+// SideOwner returns the copy a side-named file belongs to and its label.
+func SideOwner(p string) (owner, label string, ok bool) {
+	dir, base := Dir(p), Base(p)
+	ext := path.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	for _, l := range SideLabels {
+		suffix := " (" + l + ")"
+		switch {
+		case strings.HasSuffix(stem, suffix):
+			return Join(dir, strings.TrimSuffix(stem, suffix)+ext), l, true
+		case strings.HasSuffix(base, suffix):
+			return Join(dir, strings.TrimSuffix(base, suffix)), l, true
+		}
+	}
+	return "", "", false
+}
+
+// StorageSide reports a label of a side file that holds the storage's
+// version (remote, Ablage), as opposed to the agent's own (mine, meine).
+func StorageSide(label string) bool { return label == "remote" || label == "Ablage" }
+
+// StorageSides lists the storage-side names next to p, in both languages.
+func StorageSides(p string) []string { return []string{Side(p, "remote"), Side(p, "Ablage")} }
 
 // Collisions groups the names in a listing that would fall together on a
 // case-insensitive or normalising file system. Every group in the result

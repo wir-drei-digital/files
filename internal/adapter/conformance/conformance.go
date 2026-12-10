@@ -36,6 +36,9 @@ type Env struct {
 	// LoseNextReply, when the backend supports it, makes the next write
 	// take effect and fail with outcome_unknown. nil skips the case.
 	LoseNextReply func()
+	// Edit, where the storage reports open edits, marks a file as open in an
+	// editor. nil skips the case.
+	Edit func(path string)
 }
 
 // Body wraps a string as an upload body.
@@ -81,6 +84,7 @@ func Run(t *testing.T, newEnv func(t *testing.T) Env) {
 		{"MkdirExisting", mkdirExisting},
 		{"CreateInRenamedParent", createInRenamedParent},
 		{"LostReply", lostReply},
+		{"OpenEditBlocksWrites", openEditBlocksWrites},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) { c.fn(t, newEnv(t)) })
@@ -219,5 +223,27 @@ func lostReply(t *testing.T, e Env) {
 	op.SHA256 = sum("other")
 	if outcome, _, _ := e.Adapter.Reconcile(ctx, op); outcome != adapter.NotArrived {
 		t.Fatal("foreign bytes taken as arrived")
+	}
+}
+
+// openEditBlocksWrites: a replace and a move of a file open in an editor end
+// with locked and write nothing.
+func openEditBlocksWrites(t *testing.T, e Env) {
+	if e.Edit == nil {
+		t.Skip("the storage does not report open edits")
+	}
+	e.Human.Put(p(e, "Open.docx"), "v1")
+	_, base := download(t, e.Adapter, p(e, "Open.docx"))
+	e.Edit(p(e, "Open.docx"))
+	_, err := e.Adapter.Replace(ctx, p(e, "Open.docx"), base, Body("agent"))
+	wantKind(t, err, errs.Locked)
+	src, err := e.Adapter.Stat(ctx, p(e, "Open.docx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.Adapter.Move(ctx, src, p(e, "Moved.docx"))
+	wantKind(t, err, errs.Locked)
+	if got, _ := download(t, e.Adapter, p(e, "Open.docx")); got != "v1" {
+		t.Fatalf("content changed: %q", got)
 	}
 }

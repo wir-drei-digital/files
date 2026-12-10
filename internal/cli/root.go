@@ -31,6 +31,10 @@ func (a *app) newRoot() *cobra.Command {
 	pf := root.PersistentFlags()
 	pf.String("account", "", "account to use (default: FILES_ACCOUNT, then default_account)")
 	pf.Bool("json", false, "machine-readable output (schema_version 1)")
+	// Errors cobra raises before a command runs (unknown command, wrong
+	// number of arguments) are usage errors; after that, an untyped error
+	// may follow a write and is rendered as server, unexpected.
+	root.PersistentPreRun = func(*cobra.Command, []string) { a.started = true }
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		return errs.New(errs.Usage, "").Msg("%s", err.Error())
 	})
@@ -125,6 +129,9 @@ func (a *app) resultLine(r engine.Result) string {
 		fmt.Fprintf(&b, "\n  %s", msg)
 	} else {
 		fmt.Fprintf(&b, "%-16s %s", r.Result, r.Path)
+		if r.State != "" {
+			fmt.Fprintf(&b, " (%s)", r.State)
+		}
 	}
 	if r.Side != "" {
 		fmt.Fprintf(&b, "\n  side: %s", r.Side)
@@ -232,7 +239,7 @@ func (a *app) lsCommand() *cobra.Command {
 			if len(args) == 1 {
 				dir = args[0]
 			}
-			es, err := acct.List(cmd.Context(), dir)
+			es, err := acct.ListWithCopies(cmd.Context(), dir)
 			if err != nil {
 				return err
 			}
@@ -244,7 +251,11 @@ func (a *app) lsCommand() *cobra.Command {
 				if e.IsDir() {
 					name += "/"
 				}
-				a.println("%-6s %10d  %s  %s", e.Kind, e.Size, e.Modified.Format("2006-01-02 15:04"), name)
+				line := fmt.Sprintf("%-6s %10d  %s  %s", e.Kind, e.Size, e.Modified.Format("2006-01-02 15:04"), name)
+				if e.Copy != "" {
+					line += "  [" + e.Copy + "]"
+				}
+				a.println("%s", line)
 			}
 			return nil
 		},
