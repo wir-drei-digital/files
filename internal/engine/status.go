@@ -2,52 +2,14 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
-	"os"
 	"time"
 
 	"github.com/wir-drei-digital/files/internal/adapter"
+	"github.com/wir-drei-digital/files/internal/conn"
 	"github.com/wir-drei-digital/files/internal/copies"
 	"github.com/wir-drei-digital/files/internal/errs"
 	"github.com/wir-drei-digital/files/internal/names"
 )
-
-// Connection is the remembered state of the account's connection, kept in
-// .files/connection.json by the HTTP layer: a stop after 401, a lockout or
-// throttle with its end.
-type Connection struct {
-	State string    `json:"state"` // connected, stopped, lockout, throttle, not_connected, connecting, reconnect_required
-	Until time.Time `json:"until,omitempty"`
-}
-
-// LoadConnection reads the remembered state; a missing file is connected.
-func LoadConnection(s *copies.Store, now time.Time) Connection {
-	b, err := os.ReadFile(s.Meta("connection.json"))
-	if err != nil {
-		return Connection{State: "connected"}
-	}
-	var c Connection
-	if json.Unmarshal(b, &c) != nil || c.State == "" {
-		return Connection{State: "connected"}
-	}
-	if !c.Until.IsZero() && now.After(c.Until) {
-		return Connection{State: "connected"}
-	}
-	return c
-}
-
-// SaveConnection remembers the state.
-func SaveConnection(s *copies.Store, c Connection) error {
-	if c.State == "connected" {
-		err := os.Remove(s.Meta("connection.json"))
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	b, _ := json.Marshal(c)
-	return copies.WriteAtomic(s.Meta("connection.json"), s.Meta("tmp"), b)
-}
 
 // Status is the supervisor contract of `files status --local --json`, one per
 // account: counts only, no paths.
@@ -72,7 +34,7 @@ type Status struct {
 // Status counts the local picture; remote also asks the backend which
 // clean copies are behind.
 func (a *Account) Status(ctx context.Context, remote, withPaths bool) (*Status, error) {
-	st := &Status{Account: a.Name, Backend: a.Backend, Connection: LoadConnection(a.Store, a.now()).State}
+	st := &Status{Account: a.Name, Backend: a.Backend, Connection: a.connection()}
 	ov, err := a.Store.Scan("")
 	if err != nil {
 		return nil, err
@@ -273,4 +235,10 @@ func (a *Account) ListWithCopies(ctx context.Context, arg string) ([]ListEntry, 
 		out = append(out, le)
 	}
 	return out, nil
+}
+
+// connection is the account's connection state as the supervisor sees it;
+// in proxy mode a stop under an older revision is already lifted.
+func (a *Account) connection() string {
+	return conn.Effective(a.Store, a.Proxy, a.now()).State
 }

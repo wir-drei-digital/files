@@ -43,6 +43,8 @@ type Account struct {
 	// Parallel is the number of concurrent downloads (default 4).
 	Parallel int
 	Now      func() time.Time
+	// Proxy is set in proxy mode: a newer connection revision lifts a stop.
+	Proxy bool
 
 	held *lockfile.Lock
 	// pending holds paths whose journalled op is not cleared up yet: every

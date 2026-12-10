@@ -87,19 +87,43 @@ func (g *Guard) RoundTrip(req *http.Request) (*http.Response, error) {
 	return next.RoundTrip(req)
 }
 
+func (g *Guard) route(req *http.Request) *Route {
+	for i := range g.Routes {
+		r := &g.Routes[i]
+		if r.Method == req.Method && r.Path.MatchString(req.URL.Path) {
+			return r
+		}
+	}
+	return nil
+}
+
+// KindOf returns the kind of the route req goes to, or "" when none matches.
+func (g *Guard) KindOf(req *http.Request) string {
+	if r := g.route(req); r != nil {
+		return r.Kind
+	}
+	return ""
+}
+
+// Writes reports whether a kind changes a user's item. Staging only fills
+// the adapter's own upload area and is safe to send again.
+func Writes(kind string) bool {
+	switch kind {
+	case Replace, Create, Move, Mkdir, NativeNoOverwrite:
+		return true
+	}
+	return false
+}
+
 // Check returns nil when req may leave.
 func (g *Guard) Check(req *http.Request) error {
 	if g.ProxyMode && req.Header.Get("Authorization") != "" {
 		return refuse("authorization header in proxy mode")
 	}
-	var route *Route
-	for i := range g.Routes {
-		r := &g.Routes[i]
-		if r.Method == req.Method && r.Path.MatchString(req.URL.Path) {
-			route = r
-			break
-		}
+	if err := checkPath(req); err != nil {
+		return err
 	}
+	route := g.route(req)
 	if route == nil {
 		return refuse("unregistered route %s", req.Method)
 	}
@@ -153,6 +177,30 @@ func (g *Guard) Check(req *http.Request) error {
 	if route.Check != nil {
 		if err := route.Check(req); err != nil {
 			return refuse("%s", err.Error())
+		}
+	}
+	return nil
+}
+
+// checkPath refuses a "." or ".." segment and an encoded "/" or "\" in the
+// request path, and in the Destination of a MOVE or COPY: staging routes
+// check nothing else, and such a path could reach outside them.
+func checkPath(req *http.Request) error {
+	paths := []string{req.URL.EscapedPath()}
+	if d := req.Header.Get("Destination"); d != "" {
+		p, _ := splitURL(d)
+		paths = append(paths, p)
+	}
+	for _, p := range paths {
+		low := strings.ToLower(p)
+		if strings.Contains(low, "%2f") || strings.Contains(low, "%5c") || strings.Contains(p, `\`) {
+			return refuse("encoded separator in path")
+		}
+		for _, seg := range strings.Split(p, "/") {
+			if seg == "." || seg == ".." || strings.EqualFold(seg, "%2e") || strings.EqualFold(seg, "%2e%2e") ||
+				strings.EqualFold(seg, ".%2e") || strings.EqualFold(seg, "%2e.") {
+				return refuse("dot segment in path")
+			}
 		}
 	}
 	return nil
