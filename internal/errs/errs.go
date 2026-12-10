@@ -145,5 +145,5 @@ func As(err error) *Error {
 
 // Aborts reports whether a kind ends a multi-file call at once.
 func Aborts(kind string) bool {
-	return kind == Auth || kind == RateLimited || kind == ProxyRefused
+	return kind == Auth || kind == RateLimited || kind == ProxyRefused || kind == Connecting
 }

@@ -167,11 +167,11 @@ func TestProxy401ConnectingThenStopThenRevision(t *testing.T) {
 	e.revision(3, e.now.Add(-30*time.Second))
 	_, err := e.get(c, "dav/a")
 	want(t, err, errs.Connecting)
-	// Still within the window: a second try goes out.
+	// Still within the window: answered without a request.
 	_, err = e.get(c, "dav/a")
 	want(t, err, errs.Connecting)
-	if e.hits.Load() != 2 {
-		t.Fatal("connecting must not stop the account")
+	if e.hits.Load() != 1 {
+		t.Fatalf("within the connecting window %d requests went out", e.hits.Load())
 	}
 	// Past the window a 401 stops.
 	e.now = e.now.Add(3 * time.Minute)
@@ -179,20 +179,85 @@ func TestProxy401ConnectingThenStopThenRevision(t *testing.T) {
 	want(t, err, errs.Auth, "stopped")
 	_, err = e.get(c, "dav/a")
 	want(t, err, errs.Auth, "stopped")
-	if e.hits.Load() != 3 {
+	if e.hits.Load() != 2 {
 		t.Fatal("the stop let a request through")
 	}
 	if st := conn.Effective(e.store, true, e.now); st.State != conn.Stopped {
 		t.Fatalf("effective %s", st.State)
 	}
-	// A newer revision lifts the stop.
+	// A newer revision lifts the stop only once connected_at lies 120 s back.
 	status = 200
 	e.revision(4, e.now)
+	_, err = e.get(c, "dav/a")
+	want(t, err, errs.Connecting)
+	if e.hits.Load() != 2 {
+		t.Fatal("a fresh revision let a request through")
+	}
+	e.now = e.now.Add(121 * time.Second)
 	if _, err := e.get(c, "dav/a"); err != nil {
 		t.Fatal(err)
 	}
 	if st := conn.Load(e.store, e.now); st.State != conn.Connected {
 		t.Fatalf("state %s after a successful reply", st.State)
+	}
+}
+
+func TestNewConnectionIDLiftsStop(t *testing.T) {
+	e := newEnv(t)
+	conn.Save(e.store, conn.State{State: conn.Stopped, Revision: 5, ConnectionID: "a"})
+	b, _ := json.Marshal(conn.Revision{Revision: 1, ConnectionID: "b", ConnectedAt: e.now.Add(-time.Hour)})
+	os.WriteFile(e.store.Meta("revision"), b, 0o600)
+	if _, err := e.get(e.client(true, nc), "dav/a"); err != nil {
+		t.Fatalf("a new connection with a lower revision did not lift the stop: %v", err)
+	}
+}
+
+func TestWeakerStateNeverReplacesAStop(t *testing.T) {
+	for _, reply := range []string{"not_connected", "throttled"} {
+		e := newEnv(t)
+		e.handle = func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set(ProxyReplyHeader, reply)
+			w.WriteHeader(429)
+		}
+		c := e.client(true, nc)
+		// A parallel request got a 401 after this one left.
+		e.revision(1, e.now.Add(-time.Hour))
+		req, _ := http.NewRequest("GET", c.URL("dav/a"), nil)
+		conn.Save(e.store, conn.State{State: conn.Stopped, Revision: 1})
+		resp, err := c.hc.Do(req) // bypass precheck: the request was already in flight
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = c.after(resp)
+		resp.Body.Close()
+		want(t, err, errs.Auth, "stopped")
+		if st := conn.Load(e.store, e.now); st.State != conn.Stopped {
+			t.Fatalf("%s replaced the stop with %s", reply, st.State)
+		}
+	}
+	// A short throttle never shortens a lockout.
+	e := newEnv(t)
+	conn.Save(e.store, conn.State{State: conn.Lockout, Until: e.now.Add(30 * time.Minute)})
+	conn.Raise(e.store, conn.State{State: conn.Throttle, Until: e.now.Add(5 * time.Second)}, e.now)
+	if st := conn.Load(e.store, e.now); st.State != conn.Lockout {
+		t.Fatalf("lockout replaced by %s", st.State)
+	}
+}
+
+func TestRetryAfterIsCapped(t *testing.T) {
+	e := newEnv(t)
+	for _, v := range []string{"99999999999999999999", "31536000"} {
+		resp := &http.Response{Header: http.Header{"Retry-After": {v}}}
+		if d := retryAfter(resp, e.now); d != MaxThrottle {
+			t.Fatalf("Retry-After %s gave %s", v, d)
+		}
+	}
+}
+
+func TestUserinfoInAddressRefused(t *testing.T) {
+	e := newEnv(t)
+	if _, err := New(Options{Base: "https://u:p@cloud.example.ch", Store: e.store}); err == nil {
+		t.Fatal("an address with userinfo was accepted")
 	}
 }
 

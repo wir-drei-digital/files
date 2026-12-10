@@ -16,6 +16,7 @@ import (
 	"github.com/wir-drei-digital/files/internal/config"
 	"github.com/wir-drei-digital/files/internal/conn"
 	"github.com/wir-drei-digital/files/internal/copies"
+	"github.com/wir-drei-digital/files/internal/errs"
 	"github.com/wir-drei-digital/files/internal/store"
 )
 
@@ -241,5 +242,63 @@ func TestSignInRefusedInProxyMode(t *testing.T) {
 		if o.code != 2 || !strings.Contains(o.stderr, `"proxy_mode"`) {
 			t.Fatalf("%v: %+v", args, o)
 		}
+	}
+}
+
+func TestSignerRefusesACredentialOfAnotherServer(t *testing.T) {
+	e, _ := signInEnv(t)
+	f := newFlow(t, "agent")
+	e.nextcloud("firma", f.srv.URL, "")
+	if o := e.run("auth", "login", "--no-browser"); o.code != 0 {
+		t.Fatalf("%+v", o)
+	}
+	signer := func() error {
+		a := &app{getenv: func(k string) string { return e.vars[k] }}
+		a.res, _ = config.Resolve(a.getenv, false)
+		_, err := a.signer("firma", a.res.File.Accounts["firma"])
+		return err
+	}
+	if err := signer(); err != nil {
+		t.Fatalf("own server: %v", err)
+	}
+	// An agent points the account elsewhere: the password must not follow.
+	e.run("config", "set", "account.firma.server", "https://other.example")
+	if err := signer(); !errs.Is(err, errs.Auth, "reconnect_required") {
+		t.Fatalf("other server: %v", err)
+	}
+	e.run("config", "set", "account.firma.server", f.srv.URL)
+	e.run("config", "set", "account.firma.login", "someone")
+	if err := signer(); err == nil {
+		t.Fatal("other login accepted")
+	}
+}
+
+func TestLoginKeepsALockout(t *testing.T) {
+	e, _ := signInEnv(t)
+	f := newFlow(t, "agent")
+	e.nextcloud("firma", f.srv.URL, "")
+	cs, _ := copies.Open(filepath.Join(e.home, "Files", "firma"), "firma")
+	conn.Save(cs, conn.State{State: conn.Lockout, Until: time.Now().Add(30 * time.Minute)})
+	if o := e.run("auth", "login", "--no-browser"); o.code != 0 {
+		t.Fatalf("%+v", o)
+	}
+	if st := conn.Load(cs, time.Now()); st.State != conn.Lockout {
+		t.Fatalf("login cleared the lockout: %s", st.State)
+	}
+	// Logout during the lockout sends nothing either.
+	if o := e.run("auth", "logout"); o.code != 0 || f.revoked.Load() != 0 {
+		t.Fatalf("%+v revoked %d", o, f.revoked.Load())
+	}
+}
+
+func TestLogoutWithoutServerStillSignsOut(t *testing.T) {
+	e, kc := signInEnv(t)
+	f := newFlow(t, "agent")
+	e.nextcloud("firma", f.srv.URL, "")
+	e.run("auth", "login", "--no-browser")
+	f.srv.Close()
+	o := e.run("auth", "logout")
+	if o.code != 0 || kc.Len() != 0 || !strings.Contains(o.stdout, "could not be reached") {
+		t.Fatalf("%+v keys %d", o, kc.Len())
 	}
 }

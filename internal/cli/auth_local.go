@@ -82,6 +82,15 @@ func (a *app) signer(name string, acct *config.Account) (httpx.Signer, error) {
 	if c == nil {
 		return nil, errs.New(errs.Auth, "not_connected")
 	}
+	// The credential goes only to the storage it was issued for: an account
+	// whose server or login changed since the sign-in needs a new one.
+	bound := c.Backend == acct.Backend
+	if acct.Backend == "nextcloud" {
+		bound = bound && auth.SameServer(c.Server, acct.Server) && (acct.Login == "" || auth.SameLogin(acct.Login, c.Login))
+	}
+	if !bound {
+		return nil, errs.New(errs.Auth, "reconnect_required").Msg("%s", a.t("auth.other_server"))
+	}
 	switch acct.Backend {
 	case "nextcloud":
 		return auth.Basic{Login: c.Login, Secret: c.Secret}, nil
@@ -155,8 +164,12 @@ func (a *app) login(cmd *cobra.Command, name string, acct *config.Account, o log
 			return err
 		}
 	}
-	// A sign-in lifts a stop after a rejected sign-in.
-	_ = conn.Save(&copies.Store{Root: a.res.CopiesRoot(name, acct), Account: name}, conn.State{State: conn.Connected})
+	// A sign-in lifts a stop after a rejected sign-in; a lockout or throttle
+	// of the storage stays until it ends.
+	cs := &copies.Store{Root: a.res.CopiesRoot(name, acct), Account: name}
+	if st := conn.Load(cs, time.Now()); st.State != conn.Lockout && st.State != conn.Throttle {
+		_ = conn.Save(cs, conn.State{State: conn.Connected})
+	}
 	fellBack := false
 	if fb, ok := st.(interface{ FellBack() bool }); ok {
 		fellBack = fb.FellBack()
@@ -190,12 +203,19 @@ func (a *app) logout(cmd *cobra.Command, name string, acct *config.Account) erro
 			switch acct.Backend {
 			case "nextcloud":
 				cs := &copies.Store{Root: a.res.CopiesRoot(name, acct), Account: name}
-				if conn.Load(cs, time.Now()).State == conn.Stopped {
+				switch conn.Load(cs, time.Now()).State {
+				case conn.Stopped:
 					// The storage rejected this password already; sending it
 					// again only counts as one more failed attempt.
 					msg = "auth.signed_out_stopped"
-				} else if err := auth.Revoke(ctx, loginHTTP, c.Server, *c); err != nil {
-					return err
+				case conn.Lockout, conn.Throttle:
+					msg = "auth.signed_out_blocked"
+				default:
+					if err := auth.Revoke(ctx, loginHTTP, c.Server, *c); err != nil {
+						// Sign out here anyway: a server that is gone must not
+						// keep its credential on this computer for ever.
+						msg = "auth.signed_out_unrevoked"
+					}
 				}
 			case "kdrive":
 				msg = "auth.signed_out_kdrive"

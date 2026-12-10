@@ -135,6 +135,26 @@ func TestProxyRefusals(t *testing.T) {
 	if !errs.Is(err, errs.ProxyRefused) {
 		t.Fatalf("move into another user's files: %v", err)
 	}
+	// Dot segments and encoded separators that would resolve outside the
+	// allowlist on the storage (a client around files' guard).
+	for _, tc := range []struct{ method, path, dest string }{
+		{"DELETE", "/remote.php/dav/uploads/agent/../../../../ocs/v2.php/core/apppassword", ""},
+		{"GET", "/remote.php/dav/files/agent/%2e%2e/other/secret.txt", ""},
+		{"POST", "/remote.php/dav/files/agent/../../../../ocs/v2.php/apps/files_sharing/api/v1/shares", ""},
+		{"GET", "/remote.php/dav/files/agent/a%2F..%2F..%2Fother/x", ""},
+		{"MOVE", "/remote.php/dav/files/agent/a.txt", "/remote.php/dav/files/agent/../other/a.txt"},
+	} {
+		req, _ := http.NewRequest(tc.method, r.px.URL+tc.path, nil)
+		if tc.dest != "" {
+			req.Header.Set("Destination", r.px.URL+tc.dest)
+			req.Header.Set("Overwrite", "F")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode != 403 || resp.Header.Get("x-proxy-reply") != "refused" {
+			t.Fatalf("%s %s: %v %v", tc.method, tc.path, resp, err)
+		}
+		resp.Body.Close()
+	}
 	// A client that brings its own credential (around files' guard).
 	req, _ := http.NewRequest("GET", r.px.URL+"/remote.php/dav/files/agent/a.txt", nil)
 	req.SetBasicAuth("agent", "guess")
@@ -189,13 +209,15 @@ func TestStorage401StopsUntilNewRevision(t *testing.T) {
 	if !errs.Is(err, errs.Auth, "stopped") || r.up.hits.Load() != 1 {
 		t.Fatalf("got %v, %d hits", err, r.up.hits.Load())
 	}
-	// The platform reconnects: new revision, the proxy has the credential
-	// within the window, so a 401 there is "connecting".
+	// The platform reconnects: within 120 s of connected_at files answers
+	// "connecting" and sends nothing, so no request meets the old value.
 	write(2, r.now.Add(-10*time.Second))
 	_, err = r.do("GET", "remote.php/dav/files/agent/a.txt", nil)
-	if !errs.Is(err, errs.Connecting) {
-		t.Fatalf("got %v", err)
+	if !errs.Is(err, errs.Connecting) || r.up.hits.Load() != 1 {
+		t.Fatalf("got %v, %d hits", err, r.up.hits.Load())
 	}
+	// After the window the stop is lifted and the request goes out.
+	r.now = r.now.Add(2 * time.Minute)
 	r.up.status.Store(200)
 	if _, err := r.do("GET", "remote.php/dav/files/agent/a.txt", nil); err != nil {
 		t.Fatal(err)

@@ -11,6 +11,7 @@
 package proxy
 
 import (
+	"github.com/wir-drei-digital/files/internal/guard"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -115,6 +116,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Proxy) allows(r *http.Request) bool {
+	// Dot segments and encoded separators would let a path that matches
+	// the allowlist resolve to another endpoint on the storage.
+	if guard.CheckPath(r) != nil {
+		return false
+	}
 	path := r.URL.EscapedPath()
 	ok := false
 	for _, re := range p.allowed {

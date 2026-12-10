@@ -87,10 +87,17 @@ func NewHTTPClient() *http.Client {
 // CheckServer accepts only an https address (http with allowCustom, tests).
 func CheckServer(server string, allowCustom bool) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSuffix(server, "/"))
-	if err != nil || u.Host == "" || (u.Scheme != "https" && !(allowCustom && u.Scheme == "http")) {
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && !(allowCustom && u.Scheme == "http")) {
 		return nil, errs.New(errs.Usage, "").Msg("the account's server must be an https address")
 	}
 	return u, nil
+}
+
+// SameServer reports whether two server addresses have the same origin.
+func SameServer(a, b string) bool {
+	ua, err1 := url.Parse(strings.TrimSuffix(a, "/"))
+	ub, err2 := url.Parse(strings.TrimSuffix(b, "/"))
+	return err1 == nil && err2 == nil && ua.Host != "" && sameOrigin(ua, ub)
 }
 
 func sameOrigin(a, b *url.URL) bool {
@@ -202,7 +209,8 @@ func (f *Flow) Nextcloud(ctx context.Context) (Credential, error) {
 			}
 			continue // a lost poll is harmless; the flow lives on
 		}
-		if resp.StatusCode == http.StatusNotFound {
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			// Not approved yet, or a passing hiccup: the flow lives on.
 			resp.Body.Close()
 			continue
 		}

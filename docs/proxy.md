@@ -55,9 +55,12 @@ without `auth`:
 
 `<copies>/.files/revision` holds
 `{"revision": <n>, "connected_at": "<RFC 3339>", "connection_id": "<id>"}`.
-A new revision lifts a stop after a rejected sign-in. Within 120 seconds after
-`connected_at`, a 401 ends with `connecting` instead of a stop, because the
-proxy may not have the new credential yet.
+A newer connection (a higher revision, or another `connection_id`) lifts a stop
+after a rejected sign-in, but only once its `connected_at` lies 120 seconds back,
+because the proxy may not hold the new credential yet; until then files answers
+`connecting` and sends nothing. Within the same 120 seconds a 401 ends with
+`connecting` instead of a stop, and no further request goes out until the window
+has passed. A newer connection also lifts a remembered `not_connected`.
 
 ## State
 

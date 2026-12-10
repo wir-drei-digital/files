@@ -22,6 +22,8 @@ type fakeNextcloud struct {
 	srv          *httptest.Server
 	polls        atomic.Int32
 	approveAfter int32
+	// hiccup answers the first poll with this status (503, 429).
+	hiccup       int
 	loginName    string
 	resultServer string
 	pollEndpoint string
@@ -49,7 +51,11 @@ func newFake(t *testing.T) *fakeNextcloud {
 				w.WriteHeader(400)
 				return
 			}
-			if f.polls.Add(1) < f.approveAfter {
+			if n := f.polls.Add(1); n < f.approveAfter {
+				if n == 1 && f.hiccup != 0 {
+					w.WriteHeader(f.hiccup)
+					return
+				}
 				w.WriteHeader(404)
 				return
 			}
@@ -123,6 +129,23 @@ func TestLoginTimesOut(t *testing.T) {
 	_, err := fl.Nextcloud(context.Background())
 	if !errs.Is(err, errs.Auth, "not_connected") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestLoginSurvivesAHiccup(t *testing.T) {
+	for _, code := range []int{503, 502, 429} {
+		f := newFake(t)
+		f.approveAfter = 3
+		f.hiccup = code
+		if _, err := f.flow().Nextcloud(context.Background()); err != nil {
+			t.Fatalf("%d during the poll ended the sign-in: %v", code, err)
+		}
+	}
+}
+
+func TestServerWithUserinfoRefused(t *testing.T) {
+	if _, err := CheckServer("https://u:p@cloud.example.ch", false); err == nil {
+		t.Fatal("userinfo accepted")
 	}
 }
 

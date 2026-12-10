@@ -43,10 +43,10 @@ var (
 	ConnectTimeout = 10 * time.Second
 	IdleTimeout    = 30 * time.Second
 	LongReply      = 240 * time.Second
-	// ConnectingWindow after connected_at turns a 401 into "connecting".
-	ConnectingWindow = 120 * time.Second
 	// DefaultThrottle applies when a throttle carries no Retry-After.
 	DefaultThrottle = 60 * time.Second
+	// MaxThrottle caps a Retry-After.
+	MaxThrottle = time.Hour
 )
 
 // ProxyReplyHeader marks a reply the proxy made itself.
@@ -108,7 +108,7 @@ type Client struct {
 // New checks the options and builds the client.
 func New(o Options) (*Client, error) {
 	u, err := url.Parse(o.Base)
-	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
 		return nil, errs.New(errs.Usage, "").Msg("the account's server is not a valid address")
 	}
 	if u.Scheme != "https" && !o.AllowCustomBase {
@@ -270,19 +270,20 @@ func sameOrigin(u, base *url.URL) bool {
 }
 
 // precheck refuses before anything leaves while the account is stopped,
-// locked out or throttled.
+// connecting, locked out or throttled. In proxy mode a newer connection
+// lifts a stop once its connected_at lies the connecting window back.
 func (c *Client) precheck() error {
 	now := c.now()
-	st := conn.Load(c.store, now)
+	stored := conn.Load(c.store, now)
+	st := conn.Effective(c.store, c.proxy, now)
+	if stored.State != st.State && st.State == conn.Connected {
+		_ = conn.Save(c.store, st)
+	}
 	switch st.State {
 	case conn.Stopped:
-		if c.proxy {
-			if r, ok := conn.ReadRevision(c.store); ok && r.Revision > st.Revision {
-				_ = conn.Save(c.store, conn.State{State: conn.Connected})
-				return nil
-			}
-		}
 		return errs.New(errs.Auth, "stopped")
+	case conn.Connecting:
+		return errs.New(errs.Connecting, "")
 	case conn.Lockout:
 		return errs.New(errs.RateLimited, "lockout").With("until", st.Until.UTC().Format(time.RFC3339))
 	case conn.Throttle:
@@ -301,11 +302,10 @@ func (c *Client) after(resp *http.Response) error {
 			return errs.New(errs.ProxyRefused, "")
 		case "throttled":
 			until := now.Add(retryAfter(resp, now))
-			_ = conn.Save(c.store, conn.State{State: conn.Throttle, Until: until, Since: now})
-			return errs.New(errs.RateLimited, "throttle").With("until", until.UTC().Format(time.RFC3339))
+			return c.raise(conn.State{State: conn.Throttle, Until: until, Since: now})
 		case "not_connected":
-			_ = conn.Save(c.store, conn.State{State: conn.NotConnected, Since: now})
-			return errs.New(errs.Auth, "not_connected")
+			r, _ := conn.ReadRevision(c.store)
+			return c.raise(conn.State{State: conn.NotConnected, Since: now, Revision: r.Revision, ConnectionID: r.ConnectionID})
 		default:
 			return errs.New(errs.ProxyRefused, "").With("reply", "unknown")
 		}
@@ -315,13 +315,9 @@ func (c *Client) after(resp *http.Response) error {
 		return c.on401(now)
 	case http.StatusTooManyRequests:
 		if c.policy.LockoutOn429 > 0 {
-			until := now.Add(c.policy.LockoutOn429)
-			_ = conn.Save(c.store, conn.State{State: conn.Lockout, Until: until, Since: now})
-			return errs.New(errs.RateLimited, "lockout").With("until", until.UTC().Format(time.RFC3339))
+			return c.raise(conn.State{State: conn.Lockout, Until: now.Add(c.policy.LockoutOn429), Since: now})
 		}
-		until := now.Add(retryAfter(resp, now))
-		_ = conn.Save(c.store, conn.State{State: conn.Throttle, Until: until, Since: now})
-		return errs.New(errs.RateLimited, "throttle").With("until", until.UTC().Format(time.RFC3339))
+		return c.raise(conn.State{State: conn.Throttle, Until: now.Add(retryAfter(resp, now)), Since: now})
 	}
 	// Any other reply proves the credential works again.
 	if st := conn.Load(c.store, now); st.State != conn.Connected && !st.Blocks() {
@@ -338,13 +334,36 @@ func (c *Client) on401(now time.Time) error {
 	if c.proxy {
 		var ok bool
 		rev, ok = conn.ReadRevision(c.store)
-		if ok && !rev.ConnectedAt.IsZero() && now.Sub(rev.ConnectedAt) < ConnectingWindow {
-			_ = conn.Save(c.store, conn.State{State: conn.Connecting, Revision: rev.Revision, Since: now})
-			return errs.New(errs.Connecting, "")
+		if ok && !rev.ConnectedAt.IsZero() && now.Sub(rev.ConnectedAt) < conn.ConnectingWindow {
+			return c.raise(conn.State{State: conn.Connecting, Until: rev.ConnectedAt.Add(conn.ConnectingWindow),
+				Revision: rev.Revision, ConnectionID: rev.ConnectionID, Since: now})
 		}
 	}
-	_ = conn.Save(c.store, conn.State{State: conn.Stopped, Revision: rev.Revision, Since: now})
-	return errs.New(errs.Auth, "stopped")
+	return c.raise(conn.State{State: conn.Stopped, Revision: rev.Revision, ConnectionID: rev.ConnectionID, Since: now})
+}
+
+// raise remembers a state unless a stronger one is in force (a parallel
+// request may have stopped the account already) and returns the error of
+// the state now in force.
+func (c *Client) raise(want conn.State) error {
+	return stateError(conn.Raise(c.store, want, c.now()))
+}
+
+func stateError(st conn.State) error {
+	until := st.Until.UTC().Format(time.RFC3339)
+	switch st.State {
+	case conn.Stopped:
+		return errs.New(errs.Auth, "stopped")
+	case conn.Lockout:
+		return errs.New(errs.RateLimited, "lockout").With("until", until)
+	case conn.Throttle:
+		return errs.New(errs.RateLimited, "throttle").With("until", until)
+	case conn.Connecting:
+		return errs.New(errs.Connecting, "")
+	case conn.NotConnected:
+		return errs.New(errs.Auth, "not_connected")
+	}
+	return errs.New(errs.Auth, "reconnect_required")
 }
 
 func retryAfter(resp *http.Response, now time.Time) time.Duration {
@@ -352,13 +371,31 @@ func retryAfter(resp *http.Response, now time.Time) time.Duration {
 	if v == "" {
 		return DefaultThrottle
 	}
-	if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-		return time.Duration(n) * time.Second
+	d := DefaultThrottle
+	if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 0 {
+		if n > int64(MaxThrottle/time.Second) {
+			return MaxThrottle
+		}
+		d = time.Duration(n) * time.Second
+	} else if strings.Trim(v, "0123456789") == "" {
+		return MaxThrottle // digits beyond int64
+	} else if t, err := http.ParseTime(v); err == nil && t.After(now) {
+		d = t.Sub(now)
 	}
-	if t, err := http.ParseTime(v); err == nil && t.After(now) {
-		return t.Sub(now)
+	if d > MaxThrottle {
+		d = MaxThrottle
 	}
-	return DefaultThrottle
+	return d
+}
+
+// Status maps a reply the adapter did not expect, knowing from the route
+// whether the request wrote.
+func (c *Client) Status(resp *http.Response) error {
+	write := false
+	if resp.Request != nil {
+		write = guard.Writes(c.guard.KindOf(resp.Request))
+	}
+	return StatusError(resp, write)
 }
 
 // StatusError maps a reply the adapter did not expect. On a write, a 5xx

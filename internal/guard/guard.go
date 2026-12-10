@@ -120,7 +120,7 @@ func (g *Guard) Check(req *http.Request) error {
 	if g.ProxyMode && req.Header.Get("Authorization") != "" {
 		return refuse("authorization header in proxy mode")
 	}
-	if err := checkPath(req); err != nil {
+	if err := CheckPath(req); err != nil {
 		return err
 	}
 	route := g.route(req)
@@ -182,10 +182,11 @@ func (g *Guard) Check(req *http.Request) error {
 	return nil
 }
 
-// checkPath refuses a "." or ".." segment and an encoded "/" or "\" in the
+// CheckPath refuses a "." or ".." segment and an encoded "/" or "\" in the
 // request path, and in the Destination of a MOVE or COPY: staging routes
-// check nothing else, and such a path could reach outside them.
-func checkPath(req *http.Request) error {
+// check nothing else, and such a path could reach outside them. The test
+// proxy uses it too.
+func CheckPath(req *http.Request) error {
 	paths := []string{req.URL.EscapedPath()}
 	if d := req.Header.Get("Destination"); d != "" {
 		p, _ := splitURL(d)

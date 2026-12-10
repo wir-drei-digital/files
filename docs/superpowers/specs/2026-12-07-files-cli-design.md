@@ -514,7 +514,7 @@ where they apply. Every answer that touches a document carries its `web_url` (Ne
 Every error that ends a call is one line of JSON on stderr: `{"kind","error","status","details"}`,
 with `details.reason` where callers must tell cases apart. In a multi-path call, stderr carries only
 an error that aborts the call; per-path failures are results on stdout, and the exit code is that of
-the first path that failed. `auth`, `rate_limited` and `proxy_refused` abort at once. `status` with
+the first path that failed. `auth`, `connecting`, `rate_limited` and `proxy_refused` abort at once. `status` with
 open copies exits 0.
 
 Exit codes: 0 success; 1 storage, network or file state; 2 invalid call or refused (`usage`,
@@ -580,7 +580,9 @@ output lists the paths.
   `reconnect_required`, without a lasting stop: Graph does not block addresses, and with
   `auth: m365` there is no `files auth login` to lift a stop.
 - **Proxy mode:** within 120 seconds after `connected_at` of the revision, a 401 ends with
-  `connecting`, not a stop. How a 401 looks for brokered tokens (kDrive, Microsoft) is still to be
+  `connecting`, not a stop, and no further request goes out until the window has passed. A newer
+  revision (or another `connection_id`) lifts a stop only once its `connected_at` lies 120 seconds
+  back; before that files answers `connecting` without a request. How a 401 looks for brokered tokens (kDrive, Microsoft) is still to be
   measured; until then this rule is experimental.
 
 ## Rate limits and timeouts
