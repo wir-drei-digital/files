@@ -21,6 +21,8 @@ type env struct {
 	home  string
 	vars  map[string]string
 	fakes map[string]*fake.Fake
+	stdin string
+	tty   bool
 }
 
 // newEnv is a local-mode environment; the proxyonly build skips it.
@@ -60,7 +62,10 @@ func (e *env) run(args ...string) out {
 		open: func(_ *app, name string, _ *config.Account) (adapter.Adapter, error) {
 			return e.fakes[name], nil
 		},
-		freeBytes: func(string) (int64, error) { return 100 << 30, nil },
+		freeBytes:  func(string) (int64, error) { return 100 << 30, nil },
+		stdin:      strings.NewReader(e.stdin),
+		isTerminal: func() bool { return e.tty },
+		hostname:   func() (string, error) { return "testhost", nil },
 	}
 	code := a.run(context.Background(), args)
 	return out{code, so.String(), se.String()}

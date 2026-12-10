@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -42,9 +43,12 @@ type app struct {
 	lang           string
 
 	// Test seams.
-	open      Opener
-	freeBytes func(string) (int64, error)
-	now       func() time.Time
+	stdin      io.Reader
+	isTerminal func() bool
+	hostname   func() (string, error)
+	open       Opener
+	freeBytes  func(string) (int64, error)
+	now        func() time.Time
 
 	// started is set once a command's own code runs.
 	started bool
@@ -55,7 +59,8 @@ func Execute(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() { <-ctx.Done(); stop() }()
-	a := &app{getenv: os.Getenv, stdout: os.Stdout, stderr: os.Stderr}
+	a := &app{getenv: os.Getenv, stdout: os.Stdout, stderr: os.Stderr, stdin: os.Stdin,
+		isTerminal: stdinIsTerminal, hostname: os.Hostname}
 	return a.run(ctx, args)
 }
 
@@ -68,6 +73,15 @@ func (a *app) run(ctx context.Context, args []string) int {
 	}
 	if a.open == nil {
 		a.open = openBackend
+	}
+	if a.stdin == nil {
+		a.stdin = strings.NewReader("")
+	}
+	if a.isTerminal == nil {
+		a.isTerminal = func() bool { return false }
+	}
+	if a.hostname == nil {
+		a.hostname = func() (string, error) { return "test", nil }
 	}
 	res, err := config.Resolve(a.getenv, proxyOnlyBuild)
 	if err != nil {
@@ -179,7 +193,7 @@ func (a *app) account(flag string, write bool) (*engine.Account, error) {
 	}
 	return &engine.Account{
 		Name: name, Backend: acct.Backend, Adapter: ad, Store: st, Policy: pol,
-		Lang: a.lang, FreeBytes: a.freeBytes, Now: a.now,
+		Lang: a.lang, FreeBytes: a.freeBytes, Now: a.now, Proxy: a.res.Mode == config.ModeProxy,
 	}, nil
 }
 
@@ -187,4 +201,10 @@ func (a *app) account(flag string, write bool) (*engine.Account, error) {
 // then the account says which one is missing.
 func openBackend(a *app, name string, acct *config.Account) (adapter.Adapter, error) {
 	return nil, errs.New(errs.Usage, "").Msg("%s", a.t("cli.backend_missing", acct.Backend))
+}
+
+// stdinIsTerminal reports whether stdin is a terminal (a character device).
+func stdinIsTerminal() bool {
+	fi, err := os.Stdin.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }

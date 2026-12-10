@@ -40,7 +40,7 @@ func (a *app) newRoot() *cobra.Command {
 	})
 	root.AddCommand(
 		a.versionCommand(), a.commandsCommand(), a.configCommand(), a.accountsCommand(),
-		a.authCommand(), a.statusCommand(), a.infoCommand(), a.lsCommand(), a.searchCommand(),
+		a.authCommand(), a.initCommand(), a.statusCommand(), a.infoCommand(), a.lsCommand(), a.searchCommand(),
 		a.pullCommand(), a.pushCommand(), a.dropCommand(), a.mkdirCommand(), a.mvCommand(),
 	)
 	return root
@@ -450,42 +450,6 @@ func (a *app) accountsCommand() *cobra.Command {
 			return nil
 		},
 	}
-}
-
-func (a *app) authCommand() *cobra.Command {
-	c := &cobra.Command{Use: "auth", Short: "Sign-in state", RunE: a.groupRunE}
-	c.AddCommand(&cobra.Command{
-		Use: "status", Short: "Mode, account and connection state (no network)", Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			type row struct {
-				Account    string `json:"account"`
-				Backend    string `json:"backend"`
-				Mode       string `json:"mode"`
-				Connection string `json:"connection"`
-			}
-			var rows []row
-			for _, n := range a.res.File.Names() {
-				acct, err := a.account(n, false)
-				if err != nil {
-					if errs.Is(err, errs.Usage) {
-						rows = append(rows, row{n, a.res.File.Accounts[n].Backend, a.res.Mode, "unavailable"})
-						continue
-					}
-					return err
-				}
-				rows = append(rows, row{n, acct.Backend, a.res.Mode, engine.LoadConnection(acct.Store, time.Now()).State})
-			}
-			if wantJSON(cmd) {
-				return a.printJSON(map[string]any{"mode": a.res.Mode, "proxyonly": proxyOnlyBuild, "accounts": rows})
-			}
-			a.println("mode: %s", a.res.Mode)
-			for _, r := range rows {
-				a.println("  %-12s %-10s %s", r.Account, r.Backend, r.Connection)
-			}
-			return nil
-		},
-	})
-	return c
 }
 
 func (a *app) configCommand() *cobra.Command {
