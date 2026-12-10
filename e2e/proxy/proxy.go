@@ -122,6 +122,11 @@ func (p *Proxy) allows(r *http.Request) bool {
 		return false
 	}
 	path := r.URL.EscapedPath()
+	// Search runs at the DAV root; Nextcloud limits its scope to the
+	// signed-in user's files.
+	if r.Method == "SEARCH" && path == "/remote.php/dav/" {
+		return true
+	}
 	ok := false
 	for _, re := range p.allowed {
 		if re.MatchString(path) {

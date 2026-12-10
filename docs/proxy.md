@@ -80,9 +80,10 @@ FILES_TEST_PROXY_SECRET=<app password> go run ./e2e/proxy/cmd/files-test-proxy \
 It reads the credential from the environment, never from an argument, and
 adds it to every request it lets through. Its rules for Nextcloud:
 
-- only the login's own files and upload area, `status.php` and the
+- only the login's own files and upload area, `SEARCH` at `/remote.php/dav/`
+  (Nextcloud limits it to the signed-in user), `status.php` and the
   capabilities; never another user's files and never the app password
-  endpoint;
+  endpoint; never a path with a `.` or `..` segment or an encoded separator;
 - a `DELETE` only in the upload area, a `MOVE` only into the login's files;
 - a request that brings its own `Authorization` is refused;
 - without a credential it answers `not_connected`, above `-per-minute`

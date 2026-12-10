@@ -34,7 +34,7 @@ var Version = "dev"
 const SchemaVersion = 1
 
 // Opener builds the adapter for an account.
-type Opener func(a *app, name string, acct *config.Account) (adapter.Adapter, error)
+type Opener func(a *app, name string, acct *config.Account, st *copies.Store) (adapter.Adapter, error)
 
 type app struct {
 	res            *config.Resolved
@@ -182,7 +182,7 @@ func (a *app) account(flag string, write bool) (*engine.Account, error) {
 	if err != nil {
 		return nil, errs.New(errs.NoLocalRoom, "").Msg("%s: %v", a.t("kind.no_local_room"), err)
 	}
-	ad, err := a.open(a, name, acct)
+	ad, err := a.open(a, name, acct, st)
 	if err != nil {
 		return nil, err
 	}
@@ -195,12 +195,6 @@ func (a *app) account(flag string, write bool) (*engine.Account, error) {
 		Name: name, Backend: acct.Backend, Adapter: ad, Store: st, Policy: pol,
 		Lang: a.lang, FreeBytes: a.freeBytes, Now: a.now, Proxy: a.res.Mode == config.ModeProxy,
 	}, nil
-}
-
-// openBackend is the production opener. Backends arrive one by one; until
-// then the account says which one is missing.
-func openBackend(a *app, name string, acct *config.Account) (adapter.Adapter, error) {
-	return nil, errs.New(errs.Usage, "").Msg("%s", a.t("cli.backend_missing", acct.Backend))
 }
 
 // stdinIsTerminal reports whether stdin is a terminal (a character device).

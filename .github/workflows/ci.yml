@@ -65,3 +65,28 @@ jobs:
           docker run --rm -v "$PWD:/repo" \
             -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
             zricethezav/gitleaks:v8.18.4 detect --source=/repo --no-banner --redact -v
+
+  nextcloud:
+    # The conformance suite and the e2e tests against a real Nextcloud.
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "0"
+      FILES_LIVE: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - name: start Nextcloud
+        working-directory: e2e/nextcloud
+        run: |
+          docker compose up -d
+          ./setup.sh
+      - name: conformance against Nextcloud
+        run: go test -count=1 ./internal/adapter/nextcloud/
+      - name: binaries against Nextcloud
+        run: go test -count=1 ./e2e/nextcloud/
+      - name: Nextcloud log on failure
+        if: failure()
+        working-directory: e2e/nextcloud
+        run: docker compose logs --tail 200

@@ -128,3 +128,15 @@ type Adapter interface {
 	// Abandon cleans up what an op left behind (an upload folder).
 	Abandon(ctx context.Context, op Op) error
 }
+
+type opKey struct{}
+
+// WithOp carries the journalled op to the adapter, so an upload can use the
+// upload id written down before anything was sent.
+func WithOp(ctx context.Context, op Op) context.Context { return context.WithValue(ctx, opKey{}, op) }
+
+// OpFrom returns the op WithOp attached.
+func OpFrom(ctx context.Context) (Op, bool) {
+	op, ok := ctx.Value(opKey{}).(Op)
+	return op, ok
+}

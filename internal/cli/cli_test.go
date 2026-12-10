@@ -14,6 +14,7 @@ import (
 	"github.com/wir-drei-digital/files/internal/adapter"
 	"github.com/wir-drei-digital/files/internal/adapter/fake"
 	"github.com/wir-drei-digital/files/internal/config"
+	"github.com/wir-drei-digital/files/internal/copies"
 )
 
 type env struct {
@@ -59,7 +60,7 @@ func (e *env) run(args ...string) out {
 	a := &app{
 		getenv: func(k string) string { return e.vars[k] },
 		stdout: &so, stderr: &se,
-		open: func(_ *app, name string, _ *config.Account) (adapter.Adapter, error) {
+		open: func(_ *app, name string, _ *config.Account, _ *copies.Store) (adapter.Adapter, error) {
 			return e.fakes[name], nil
 		},
 		freeBytes:  func(string) (int64, error) { return 100 << 30, nil },

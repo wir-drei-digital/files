@@ -255,9 +255,15 @@ func (a *Account) write(ctx context.Context, p string, rec *copies.Record) (Resu
 		b := rec.Base
 		op.Base = &b
 	}
+	if a.Adapter.Capabilities().Chunked {
+		// The upload folder is named before anything is sent, so a later
+		// call can remove what a lost upload left behind.
+		op.Upload = "files-" + op.ID
+	}
 	if err := a.Store.Begin(op); err != nil {
 		return fail(p, err), nil
 	}
+	ctx = adapter.WithOp(ctx, op)
 	body := fileBody{snap, size}
 	var e adapter.Entry
 	if rec != nil {
