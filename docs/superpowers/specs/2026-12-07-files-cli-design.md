@@ -133,8 +133,12 @@ move (other folder).
   the storage reported in the reply of that very write. Where the reply carries no version (a WebDAV
   `MOVE` may not), the adapter may read the entry afterwards, but accepts it only when id, size and
   hash (or size and SHA-256 after a download) match what was written; otherwise it returns an entry
-  with an empty version, files keeps the old base for that copy and the next `pull` decides. A
-  version read later could belong to a person's save in between and would make it the base.
+  with an empty version, files keeps the old base for that copy and the next `pull` decides. For a
+  `Move`, "what was written" means id, size and hash equal to the source entry. For a `Create`
+  there is no old base: files writes no record, the file stays `new`, and its next push ends with
+  `exists`, which the agent resolves like `changed`. The entry `Reconcile` returns for an arrived op
+  falls under the same rule. A version read later could belong to a person's save in between and
+  would make it the base.
 - **`Replace` and `Move` honour open edits.** Where the storage reports an open edit, a lock or a
   check-out on the target (or the source of a move), they end with `locked` and write nothing.
 - **`Body`** is repeatable (`io.ReaderAt` with a size), so a failed chunk can be sent again.
@@ -144,8 +148,9 @@ move (other folder).
   folder exists, whether the item is at the old or the new place. A `Replace` or `Move` is recognised by the
   item's id; a `Create` by path plus size and hash, a `Mkdir` by path and kind. So an own `Create`
   never becomes a false `exists` and an own `Move` never a false `gone`. "Not arrived" is final only
-  once `Abandon` has succeeded (the upload folder or session is gone, so a slow final step can no
-  longer land); until then the op stays in the journal. If `Reconcile` fails, every command on that
+  once a slow request can no longer land: for a chunked upload once `Abandon` has succeeded (the
+  upload folder or session is gone); for `Mkdir`, `Move` and single-request uploads once the request
+  timeout (240 s) has passed since the op's `started`. Until then the op stays in the journal. If `Reconcile` fails, every command on that
   path ends with `outcome_unknown` until it succeeds. `Abandon` cleans up per storage: upload folder
   (Nextcloud), session (kDrive), upload session (Graph).
 - **Chunked upload only where the final step checks the precondition.** Nextcloud: yes (measured).
@@ -215,6 +220,9 @@ proxy mode. Two accounts may not overlap. State lives under `<copies>/.files/`:
 .files/account.lock       the account lock
 .files/connection.json    remembered stop, lockout or throttle
 .files/revision           proxy mode: the connection revision (see docs/proxy.md)
+.files/account.json       remembered per account: invalid_names of the last pull
+.files/ids.json           path-to-id cache (storages that work with ids)
+.files/budget.json        request budget shared by all processes (kDrive), under its own lock
 ```
 
 **Sync folders are refused, on a best-effort basis.** files resolves links, walks up looking for
@@ -260,9 +268,9 @@ hash): if it changed since the plan for this pull was made, the download is disc
 result is `kept` (the copy is modified) or `changed`. A file that must not exist (a new copy, a side
 file, a moved copy's target) is placed exclusively, with `link` or `O_EXCL`, never with a plain
 rename; a taken name ends with `refused`, `local_target_taken`. This holds for `(remote)` and
-`(mine)` alike, and for a local move finished from the journal. Without `fsync` a full network file system may report
-nothing and leave an empty file. Where files must not replace a local file, it uses `link` or
-`O_EXCL` (`renameat2` with `RENAME_NOREPLACE` is not available everywhere). Every command that takes the
+`(mine)` alike, and for a local move finished from the journal (`renameat2` with
+`RENAME_NOREPLACE` is not available everywhere). Without `fsync` a full network file system may
+report nothing and leave an empty file. Every command that takes the
 account lock first clears leftovers in `.files/tmp/` and abandoned uploads of the own account; a
 command without the lock never touches `.files/tmp/`.
 
@@ -272,7 +280,9 @@ One exclusive lock per account (`lockfile`, O_EXCL with stale takeover) for the 
 command that writes locally or remotely. A second call waits up to 30 seconds, then ends with
 `busy`, `copy_locked`. The holder touches the lock file every 30 seconds; a lock untouched for
 five minutes counts as abandoned and is taken over. So a long pull keeps its lock while alive, and a
-crashed one frees it soon.
+crashed one frees it soon. Because a suspended holder (a laptop asleep, a paused container) can
+resume after a takeover, the holder checks that the lock still carries its nonce before every
+local placement and every remote write, and ends with `busy`, `copy_locked` if it does not.
 
 The plan foresaw a shared account lock for `pull` and `push` plus a lock per copy. One exclusive
 lock is simpler and safe; it serialises two calls on the same account. Revisit when real use shows
@@ -283,8 +293,10 @@ parallel calls per account.
 - Names files creates go to the storage in Unicode NFC. Local names and the fold key are NFC
   (plus case folding for the key). A remote name in another form (an NFD name written by a Mac
   client) stays as it is for addressing the storage: the record keeps its exact spelling, the copy
-  gets the NFC name. Arguments are NFC; where the NFC path does not exist, files resolves it to the
-  exact remote name by listing the parent and comparing NFC.
+  gets the NFC name. Arguments are NFC; where the NFC path does not exist, files resolves it segment
+  by segment to the exact remote spelling, listing each parent and comparing NFC. `path` in every
+  result is the NFC form, the one the agent uses; `--json` adds `remote_path` with the exact spelling
+  where it differs.
 - **Every local path stays inside the copies root.** A remote name with `\`, a `.` or `..`
   segment, or a control character is never written locally (`invalid_name`, `encoding`).
 - `pull` detects two remote names that fall together on a case-insensitive or normalising file
@@ -305,8 +317,11 @@ list of scratch files: `~$*`, `.~lock.*#`, `*.tmp`, `.DS_Store`, `Thumbs.db`, `d
 
 **Side files** are named `<stem> (<label>)<ext>`: `(remote)` and `(mine)` in English, `(Ablage)`
 and `(meine)` in German, chosen by the language. All four labels are recognised in either language.
-Side files never go out. They count against the copies budget. `files drop` removes a side file
-(it is never someone's work in progress); nothing else removes it.
+**A side file is a file with such a name and no record.** A file with such a name that has a record
+is a copy of a real document of that name and is treated like any copy. Side files never go out and
+count against the copies budget. `files drop` removes a storage-side file (`(remote)`, `(Ablage)`)
+also inside a dropped folder, because the storage holds the same bytes. A `(mine)` or `(meine)` file
+holds the agent's work not yet redone: `drop` removes it only when it is named explicitly.
 
 ## Configuration
 
@@ -401,7 +416,7 @@ host), and then without `Authorization`.
 | `relink <copy> <new path>` (v0.2.0) | write | attaches a copy to where a person moved its original, only for the same item id |
 | `status [--local]` | read | modified, new, unknown, conflicts, connection, per account |
 | `auth login\|status\|logout` | none | `auth status` works everywhere and without network, and names mode, storage, sign-in path (`m365` or `own`) and connection state; login and logout only in local mode, else `refused`, `proxy_mode` (full build) or `proxyonly_build` |
-| `init` | none | interactive setup of an account; needs a terminal; local mode only |
+| `init` | none | interactive setup of an account; needs a terminal; local mode only, else `refused`, `proxy_mode` or `proxyonly_build` |
 | `config set\|unset\|path`, `accounts`, `commands --json`, `version` | none | as in `m365` |
 
 `policy.read_only` or `FILES_READ_ONLY=1` allows only `read`. `policy.allow_move: false` disables
@@ -416,7 +431,9 @@ host), and then without `Authorization`.
 - A modified copy whose base is still current stays (`kept`). If the storage moved on:
   - without a flag: `changed`;
   - `--side`: the storage's version goes next to the copy as `(remote)` and becomes the copy's new
-    base. The agent merges, then pushes; meant for text;
+    base; the record's SHA-256 and size are those of the storage's version, so the copy reads as
+    `modified`. The agent merges, drops the side file, then pushes; meant for text. A second
+    `--side` while the old side file exists ends with `local_target_taken`: drop it first;
   - `--theirs`: the local copy moves to `(mine)`, the storage's version becomes the copy. The agent
     redoes its change in the new copy; meant for Office files.
 - A local file without a record where the storage has one: `exists`, or with `--theirs` the same
@@ -436,8 +453,8 @@ host), and then without `Authorization`.
 - `push` creates no folder; if the parent is missing, `no_folder`, pointing to `files mkdir`.
 - Before a `Create`, `push` lists the parent and compares folded, like `mkdir` and `mv`: a new
   `Offer.docx` next to a remote `offer.docx` ends with `invalid_name`, `collision`.
-- **A copy with an unmerged side file does not go out.** While `<name> (remote).<ext>` exists next
-  to a copy, `push` refuses that copy (`refused`, `unmerged_side`): after `pull --side` the base is
+- **A copy with an unmerged side file does not go out.** While a storage-side file
+  (`<name> (remote).<ext>` or `<name> (Ablage).<ext>`, without a record) exists next to a copy, `push` refuses that copy (`refused`, `unmerged_side`): after `pull --side` the base is
   the person's version, and pushing before merging would replace their change with a valid
   precondition. The agent merges, removes the side file with `files drop`, then pushes.
 - A new file whose name is taken in the storage ends with `exists`; the agent handles it like
@@ -446,6 +463,10 @@ host), and then without `Authorization`.
   writing in place), the copy is not pushed (`local_busy`, `open_file`).
 - Before anything else, the journal is reconciled: a write that arrived without a reply reports
   `already_written`.
+- **Giving up a copy.** After `gone`, or once the agent has redone its work elsewhere (at
+  `new_path`, under a new name), it removes the local file and runs `files drop <path>`: for a
+  missing copy, `drop` deletes the record and its conflict mark. Only removing a file by hand is
+  needed, so letting go of local work is always a deliberate step.
 
 ### mkdir and mv
 
@@ -461,8 +482,7 @@ host), and then without `Authorization`.
 - Only inside one top-level folder (library, team folder, share, private area): else `refused`,
   `cross_root`.
 - Moving a folder needs `--force` and arrives in v0.2.0; until then `refused`, `not_yet`, with or
-  without `--force`. Without
-  `--force`: `refused`, `force_required`, with the number of entries only where the storage gives it
+  without `--force`. From v0.2.0, without `--force`: `refused`, `force_required`, with the number of entries only where the storage gives it
   without a walk.
 - The copy and its record move along. The local target must be free (`local_target_taken`). First
   the storage, then local, both journalled. If the local step fails after the storage moved, the
@@ -506,7 +526,7 @@ testable.
 | `consent_required` | | Microsoft: an admin must consent | name the command from the message |
 | `connecting` | | proxy mode: connection younger than 120 s after a 401 | once more after two minutes |
 | `changed` | | the storage has another version than the pulled one | Office: `pull --theirs`, redo, push; text: `pull --side`, merge, push |
-| `exists` | | the name is taken | another name, or tell the person |
+| `exists` | | the name is taken | `push` of a new file: like `changed` (`pull --theirs`, redo, push); `mv`, `mkdir`: another name, or tell the person |
 | `gone` | `deleted`, `moved` | deleted, renamed or moved since the pull | `moved`: pull at `new_path` and redo the change there (from v0.2.0: `relink`); else tell the person, do not recreate |
 | `locked` | `editing`, `lock`, `checkout` | open, locked, checked out | write your version under a new name next to it and tell the person |
 | `forbidden` | | no permission in the storage | tell the person |
@@ -535,11 +555,12 @@ logger redacts as in `m365`.
 A supervisor (a harness, a scheduler) reads this at the end of a run to see what is left open. Per
 account: `{"account", "backend", "connection", "modified", "new", "unknown", "conflicts",
 "other_account", "moved_locally", "invalid_names"}`, counts only, no paths, no network. `new`
-excludes side files and scratch files. `conflicts` counts copies whose last `push` or `pull` ended
+excludes side files and scratch files. `modified` excludes the copies counted under `conflicts`,
+so the numbers add up. `conflicts` counts copies whose last `push` or `pull` ended
 with `changed` or `gone` (remembered in the record, cleared by the next success), so it needs no
 network. `unknown` counts local files that cannot be assigned (a twin of a recorded copy with
 another spelling). `invalid_names` counts remote names the last `pull` could not fetch (collision,
-reserved, encoding), remembered per account.
+reserved, encoding), remembered per account in `.files/account.json`.
 `connection` is one of `connected`, `not_connected`, `connecting`, `reconnect_required`, `stopped`,
 `lockout`, `throttle`. Without `--local`, `status` also asks the storage and adds `behind`; text
 output lists the paths.
