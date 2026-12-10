@@ -51,7 +51,7 @@ var Reasons = map[string][]string{
 		"read_only", "side_copy", "other_account", "sync_folder", "checkout_required",
 		"no_precondition", "too_large", "root", "cross_root", "force_required",
 		"move_disabled", "local_target_taken", "local_rename", "not_same_item",
-		"copies_budget", "modified_copy", "not_yet", "proxyonly_build",
+		"copies_budget", "modified_copy", "not_yet", "unmerged_side", "proxy_mode", "proxyonly_build",
 	},
 }
 

@@ -3,8 +3,8 @@
 // writes in flight under .files/ops, and scratch space under .files/tmp.
 //
 // Which copy belongs to which original is decided by the path exactly as
-// recorded, never by inode: editors save through a temp file, and a sandbox
-// pod sees new inode numbers after every restart. A copy whose path is gone
+// recorded, never by inode: editors save through a temp file, and a restarted
+// container sees new inode numbers for every file. A copy whose path is gone
 // is found again by size and SHA-256 (local_rename).
 package copies
 

@@ -116,6 +116,8 @@ var catalog = map[string]map[string]string{
 	"reason.refused.copies_budget":         {EN: "the copies would exceed the account's budget; drop unchanged copies with files drop or pull less", DE: "die Kopien würden das Budget des Kontos überschreiten; entferne unveränderte Kopien mit files drop oder hol weniger"},
 	"reason.refused.modified_copy":         {EN: "a modified or new copy is never dropped", DE: "eine geänderte oder neue Kopie wird nie entfernt"},
 	"reason.refused.not_yet":               {EN: "not available in this version", DE: "in dieser Version noch nicht verfügbar"},
+	"reason.refused.unmerged_side":         {EN: "merge the side file into the copy and remove it with files drop first", DE: "arbeite zuerst die Fassung daneben in die Kopie ein und entferne sie mit files drop"},
+	"reason.refused.proxy_mode":            {EN: "in proxy mode the proxy signs in, not files", DE: "im Proxy-Modus meldet sich der Proxy an, nicht files"},
 	"reason.refused.proxyonly_build":       {EN: "this build runs in proxy mode only and cannot sign in", DE: "dieser Build läuft nur im Proxy-Modus und kann sich nicht anmelden"},
 
 	// CLI.

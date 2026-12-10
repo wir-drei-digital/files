@@ -26,7 +26,7 @@ Branch on `kind` (and `details.reason`) of the error, never on the text.
 
 | kind | do |
 |---|---|
-| `changed` | Office file: `files pull --theirs <path>`, redo your change in the new copy, push again. Text: `files pull --side <path>`, merge the side file into the copy, push again. |
+| `changed` | Office file: `files pull --theirs <path>`, redo your change in the new copy, push again. Text: `files pull --side <path>`, merge the side file into the copy, remove it with `files drop`, push again. |
 | `locked` | The person has it open. Write your version under a new name next to it (`Offer (draft).docx`), push that, and tell them. |
 | `exists` | Pick another name, or tell the person. |
 | `gone` | Tell the person; do not create it again. With `reason: moved`, pull it at `details.new_path` and redo your change there. |
