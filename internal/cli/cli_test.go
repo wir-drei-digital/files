@@ -208,7 +208,8 @@ func TestTwoAccounts(t *testing.T) {
 func TestProxyModeConfigIsReadOnly(t *testing.T) {
 	e := anyEnv(t)
 	cfg := filepath.Join(e.home, "proxy.json")
-	os.WriteFile(cfg, []byte(`{"accounts":{"nextcloud":{"backend":"fake","copies":"`+filepath.Join(e.home, "files", "nextcloud")+`"}}}`), 0o644)
+	copiesDir, _ := json.Marshal(filepath.Join(e.home, "files", "nextcloud"))
+	os.WriteFile(cfg, []byte(`{"accounts":{"nextcloud":{"backend":"fake","copies":`+string(copiesDir)+`}}}`), 0o644)
 	e.vars["FILES_MODE"] = "proxy"
 	e.vars["FILES_CONFIG"] = cfg
 	e.fakes["nextcloud"] = fake.New()
