@@ -150,7 +150,8 @@ move (other folder).
   never becomes a false `exists` and an own `Move` never a false `gone`. "Not arrived" is final only
   once a slow request can no longer land: for a chunked upload once `Abandon` has succeeded (the
   upload folder or session is gone); for `Mkdir`, `Move` and single-request uploads once the request
-  timeout (240 s) has passed since the op's `started`. Until then the op stays in the journal. If `Reconcile` fails, every command on that
+  timeout (240 s) has passed since the op's `started`. Until then the op stays in the journal and
+  every command on that path ends with `outcome_unknown`, so no second write goes out in that window. If `Reconcile` fails, every command on that
   path ends with `outcome_unknown` until it succeeds. `Abandon` cleans up per storage: upload folder
   (Nextcloud), session (kDrive), upload session (Graph).
 - **Chunked upload only where the final step checks the precondition.** Nextcloud: yes (measured).
@@ -319,8 +320,10 @@ list of scratch files: `~$*`, `.~lock.*#`, `*.tmp`, `.DS_Store`, `Thumbs.db`, `d
 and `(meine)` in German, chosen by the language. All four labels are recognised in either language.
 **A side file is a file with such a name and no record.** A file with such a name that has a record
 is a copy of a real document of that name and is treated like any copy. Side files never go out and
-count against the copies budget. `files drop` removes a storage-side file (`(remote)`, `(Ablage)`)
-also inside a dropped folder, because the storage holds the same bytes. A `(mine)` or `(meine)` file
+count against the copies budget. The copy's record keeps the SHA-256 of its storage-side file.
+`files drop` removes a storage-side file (`(remote)`, `(Ablage)`) also inside a dropped folder while
+it still has that hash, because the storage holds the same bytes; an edited one is removed only when
+named explicitly, else `refused`, `modified_copy`. A `(mine)` or `(meine)` file
 holds the agent's work not yet redone: `drop` removes it only when it is named explicitly.
 
 ## Configuration
@@ -433,7 +436,9 @@ host), and then without `Authorization`.
   - `--side`: the storage's version goes next to the copy as `(remote)` and becomes the copy's new
     base; the record's SHA-256 and size are those of the storage's version, so the copy reads as
     `modified`. The agent merges, drops the side file, then pushes; meant for text. A second
-    `--side` while the old side file exists ends with `local_target_taken`: drop it first;
+    `--side` while the old side file exists ends with `local_target_taken`: drop it first. An agent
+    that decides to take the person's version after all copies the side file over the copy and drops
+    the side file (`pull --theirs` would answer `kept`, since the base is already current);
   - `--theirs`: the local copy moves to `(mine)`, the storage's version becomes the copy. The agent
     redoes its change in the new copy; meant for Office files.
 - A local file without a record where the storage has one: `exists`, or with `--theirs` the same
