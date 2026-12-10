@@ -31,6 +31,9 @@ func base() string {
 
 func secret(t *testing.T, user string) string {
 	t.Helper()
+	if os.Getenv("FILES_LIVE") != "1" {
+		t.Skip("FILES_LIVE=1 runs against the e2e Nextcloud")
+	}
 	b, err := os.ReadFile(filepath.Join(".state", user+".apppassword"))
 	if err != nil {
 		t.Fatalf("run e2e/nextcloud/setup.sh first: %v", err)
