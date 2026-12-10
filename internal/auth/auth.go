@@ -66,7 +66,10 @@ func (b Basic) Sign(r *http.Request) error { r.SetBasicAuth(b.Login, b.Secret); 
 type Bearer struct{ Token string }
 
 // Sign sets the Authorization header.
-func (b Bearer) Sign(r *http.Request) error { r.Header.Set("Authorization", "Bearer "+b.Token); return nil }
+func (b Bearer) Sign(r *http.Request) error {
+	r.Header.Set("Authorization", "Bearer "+b.Token)
+	return nil
+}
 
 // NewHTTPClient is the client for sign-in requests: no redirects, 10 s to
 // connect, 30 s for a reply.

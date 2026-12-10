@@ -1,0 +1,46 @@
+version: 2
+project_name: files
+
+builds:
+  - id: files
+    main: ./cmd/files
+    binary: files
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: windows
+        goarch: arm64
+    ldflags:
+      - -s -w
+      - -X github.com/wir-drei-digital/files/internal/cli.Version={{ .Version }}
+
+  # For sandboxes behind a credential-adding proxy: no keychain, no sign-in,
+  # always proxy mode.
+  - id: files-proxyonly
+    main: ./cmd/files
+    binary: files
+    tags: [proxyonly]
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w
+      - -X github.com/wir-drei-digital/files/internal/cli.Version={{ .Version }}
+
+archives:
+  - id: files
+    ids: [files]
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [LICENSE, README.md, SECURITY.md]
+  - id: files-proxyonly
+    ids: [files-proxyonly]
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}_proxyonly"
+    files: [LICENSE, README.md, SECURITY.md]
+
+checksum:
+  name_template: checksums.txt

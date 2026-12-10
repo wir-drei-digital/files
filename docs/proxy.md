@@ -66,6 +66,26 @@ journal, scratch space, the remembered stop and the throttle budget.
 
 ## Test proxy
 
-`e2e/proxy/` is a small Go proxy that adds a credential, knows the rules for
-Nextcloud and produces the three replies above. The e2e tests run the
-`proxyonly` build through it against Nextcloud in Docker.
+`e2e/proxy/` is a small Go proxy for the tests, `files-test-proxy` as a
+command:
+
+```sh
+FILES_TEST_PROXY_SECRET=<app password> go run ./e2e/proxy/cmd/files-test-proxy \
+    -listen 127.0.0.1:8443 -upstream http://localhost:8080 -login agent
+```
+
+It reads the credential from the environment, never from an argument, and
+adds it to every request it lets through. Its rules for Nextcloud:
+
+- only the login's own files and upload area, `status.php` and the
+  capabilities; never another user's files and never the app password
+  endpoint;
+- a `DELETE` only in the upload area, a `MOVE` only into the login's files;
+- a request that brings its own `Authorization` is refused;
+- without a credential it answers `not_connected`, above `-per-minute`
+  requests `throttled` with `Retry-After`.
+
+The e2e tests run the `proxyonly` build through it against Nextcloud in
+Docker. Here the client talks to the proxy's own address, so the proxy
+rewrites that host in `Destination` and `If` to the upstream's; a platform's
+proxy, reached under the storage's real name, does not need to.
