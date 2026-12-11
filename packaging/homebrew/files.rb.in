@@ -1,0 +1,44 @@
+# Rendered from packaging/homebrew/files.rb.in by the release workflow of
+# wir-drei-digital/files; edit the template there.
+class Files < Formula
+  desc "Edit documents in Nextcloud from the shell without overwriting saved changes"
+  homepage "https://github.com/wir-drei-digital/files"
+  version "@VERSION@"
+  license "MIT"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/wir-drei-digital/files/releases/download/v@VERSION@/files_@VERSION@_darwin_arm64.tar.gz"
+      sha256 "@SHA256_DARWIN_ARM64@"
+    end
+    on_intel do
+      url "https://github.com/wir-drei-digital/files/releases/download/v@VERSION@/files_@VERSION@_darwin_amd64.tar.gz"
+      sha256 "@SHA256_DARWIN_AMD64@"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/wir-drei-digital/files/releases/download/v@VERSION@/files_@VERSION@_linux_arm64.tar.gz"
+      sha256 "@SHA256_LINUX_ARM64@"
+    end
+    on_intel do
+      url "https://github.com/wir-drei-digital/files/releases/download/v@VERSION@/files_@VERSION@_linux_amd64.tar.gz"
+      sha256 "@SHA256_LINUX_AMD64@"
+    end
+  end
+
+  def install
+    bin.install "files"
+  end
+
+  def caveats
+    <<~EOS
+      Set up an account with `files init`, then sign in with `files auth login`.
+    EOS
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/files version")
+  end
+end
