@@ -34,7 +34,7 @@ Branch on `kind` (and `details.reason`) of the error, never on the text.
 | `auth` | Stop and tell the person. Never retry, never work around it with `curl`. |
 | `rate_limited` | Do not retry before `details.until`. |
 | `outcome_unknown` | Do nothing; the next files call clears it up. |
-| `refused` | A safeguard. With `force_required`, repeat only on the person's explicit request. Otherwise tell the person. |
+| `refused` | A safeguard. With `force_required`, repeat only on the person's explicit request. With `other_account`, the copy was pulled under another sign-in: `files drop` removes it if it is unchanged, then pull again; if `drop` refuses it, it holds work nobody has written back, so tell the person. Otherwise tell the person. |
 
 With nobody in the conversation (a scheduled run), put what you would have
 told the person into the run's result.

@@ -95,6 +95,8 @@ type Op struct {
 	// Upload is backend state for Abandon (an upload folder, a session).
 	Upload  string    `json:"upload,omitempty"`
 	Started time.Time `json:"started"`
+	// Account is who sent the op, set by the journal.
+	Account string `json:"account,omitempty"`
 }
 
 // Outcome of Reconcile.

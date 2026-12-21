@@ -45,11 +45,29 @@ without `auth`:
       "login": "agent",
       "copies": "/files/nextcloud",
       "policy": { "max_copies_bytes": 2147483648 },
-      "connection_id": "c-123"
+      "connection_id": "c-123",
+      "connected": true
+    },
+    "sharepoint": {
+      "backend": "sharepoint",
+      "copies": "/files/sharepoint",
+      "connected": false
     }
   }
 }
 ```
+
+List every storage the actor could use, also one that is not connected yet:
+with `"connected": false` every command that needs the storage ends with
+`auth`, reason `not_connected` and the account's name in `details.account`,
+without a request and without falling back to another account. `status` and
+`drop` still work on its copies. Without the field an account counts as
+connected.
+
+Copies belong to whoever was signed in when they were pulled (backend, host
+and `login`), not to the account's name. After a sign-in with another login
+they are `other_account`: `push` and `pull` refuse them, `drop` removes the
+unchanged ones.
 
 ## Revision
 

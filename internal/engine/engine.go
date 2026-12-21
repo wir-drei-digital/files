@@ -45,6 +45,9 @@ type Account struct {
 	Now      func() time.Time
 	// Proxy is set in proxy mode: a newer connection revision lifts a stop.
 	Proxy bool
+	// Unconnected marks an account the person has not connected: it has no
+	// Adapter and only its copies can be looked at.
+	Unconnected bool
 
 	held *lockfile.Lock
 	// pending holds paths whose journalled op is not cleared up yet: every

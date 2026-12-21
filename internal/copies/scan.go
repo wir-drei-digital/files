@@ -57,7 +57,10 @@ func (s *Store) classify(remote string, strict bool) (FileState, error) {
 		fsx.State = StateNone
 	case rec == nil:
 		fsx.State = StateNew
-	case rec.Account != "" && rec.Account != s.Account:
+	case !s.Owns(rec.Account) && !exists:
+		// The copy is gone, nothing of the other account is left here.
+		fsx.State, fsx.Record = StateNone, nil
+	case !s.Owns(rec.Account):
 		fsx.State = StateOtherAccount
 	case !exists:
 		fsx.State = StateMissing

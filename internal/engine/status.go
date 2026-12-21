@@ -35,6 +35,7 @@ type Status struct {
 // clean copies are behind.
 func (a *Account) Status(ctx context.Context, remote, withPaths bool) (*Status, error) {
 	st := &Status{Account: a.Name, Backend: a.Backend, Connection: a.connection()}
+	remote = remote && !a.Unconnected
 	ov, err := a.Store.Scan("")
 	if err != nil {
 		return nil, err
@@ -240,5 +241,8 @@ func (a *Account) ListWithCopies(ctx context.Context, arg string) ([]ListEntry, 
 // connection is the account's connection state as the supervisor sees it;
 // in proxy mode a stop under an older revision is already lifted.
 func (a *Account) connection() string {
+	if a.Unconnected {
+		return conn.NotConnected
+	}
 	return conn.Effective(a.Store, a.Proxy, a.now()).State
 }

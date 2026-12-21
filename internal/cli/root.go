@@ -153,7 +153,7 @@ func (a *app) statusCommand() *cobra.Command {
 			}
 			var all []*engine.Status
 			for _, n := range names {
-				acct, err := a.account(n, false)
+				acct, err := a.localAccount(n, false)
 				if err != nil {
 					return err
 				}
@@ -349,7 +349,7 @@ func (a *app) dropCommand() *cobra.Command {
 	return &cobra.Command{
 		Use: "drop <path>...", Short: "Remove unchanged copies; changes nothing in the storage", Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			acct, err := a.account(flagString(cmd, "account"), true)
+			acct, err := a.localAccount(flagString(cmd, "account"), true)
 			if err != nil {
 				return err
 			}
@@ -428,11 +428,18 @@ func (a *app) accountsCommand() *cobra.Command {
 				Server  string `json:"server,omitempty"`
 				Copies  string `json:"copies"`
 				Default bool   `json:"default"`
+				// Connected is only known in proxy mode; on a laptop auth status tells.
+				Connected *bool `json:"connected,omitempty"`
 			}
 			var rows []row
 			for _, n := range a.res.File.Names() {
 				ac := a.res.File.Accounts[n]
-				rows = append(rows, row{n, ac.Backend, ac.Server, a.res.CopiesRoot(n, ac), n == a.res.File.DefaultAccount})
+				r := row{Name: n, Backend: ac.Backend, Server: ac.Server, Copies: a.res.CopiesRoot(n, ac), Default: n == a.res.File.DefaultAccount}
+				if a.res.Mode == config.ModeProxy {
+					c := a.res.Connected(ac)
+					r.Connected = &c
+				}
+				rows = append(rows, r)
 			}
 			if wantJSON(cmd) {
 				return a.printJSON(map[string]any{"accounts": rows, "mode": a.res.Mode})
@@ -445,7 +452,11 @@ func (a *app) accountsCommand() *cobra.Command {
 				if r.Default {
 					mark = "*"
 				}
-				a.println("%s %-12s %-10s %s  %s", mark, r.Name, r.Backend, r.Server, r.Copies)
+				note := ""
+				if r.Connected != nil && !*r.Connected {
+					note = "  (not connected)"
+				}
+				a.println("%s %-12s %-10s %s  %s%s", mark, r.Name, r.Backend, r.Server, r.Copies, note)
 			}
 			return nil
 		},

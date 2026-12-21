@@ -168,9 +168,24 @@ func marshal(v any) ([]byte, error) {
 // account opens the chosen account, ready to work. write marks commands
 // that write locally or remotely: they check the sync folder.
 func (a *app) account(flag string, write bool) (*engine.Account, error) {
+	return a.openAccount(flag, write, false)
+}
+
+// localAccount also opens an account that is not connected, for commands
+// that only look at the copies; its Adapter is nil then.
+func (a *app) localAccount(flag string, write bool) (*engine.Account, error) {
+	return a.openAccount(flag, write, true)
+}
+
+func (a *app) openAccount(flag string, write, local bool) (*engine.Account, error) {
 	name, acct, err := a.res.Pick(flag, a.getenv("FILES_ACCOUNT"))
 	if err != nil {
 		return nil, a.configErr(err)
+	}
+	connected := a.res.Connected(acct)
+	if !connected && !local {
+		// Never another account instead: the person connects this one.
+		return nil, errs.New(errs.Auth, "not_connected").With("account", name)
 	}
 	root := a.res.CopiesRoot(name, acct)
 	if write && a.res.Mode == config.ModeLocal {
@@ -182,9 +197,12 @@ func (a *app) account(flag string, write bool) (*engine.Account, error) {
 	if err != nil {
 		return nil, errs.New(errs.NoLocalRoom, "").Msg("%s: %v", a.t("kind.no_local_room"), err)
 	}
-	ad, err := a.open(a, name, acct, st)
-	if err != nil {
-		return nil, err
+	st.Identity = acct.Identity()
+	var ad adapter.Adapter
+	if connected {
+		if ad, err = a.open(a, name, acct, st); err != nil {
+			return nil, err
+		}
 	}
 	pol := engine.Policy{
 		ReadOnly:       acct.Policy.ReadOnly || a.res.ReadOnly,
@@ -193,7 +211,7 @@ func (a *app) account(flag string, write bool) (*engine.Account, error) {
 	}
 	return &engine.Account{
 		Name: name, Backend: acct.Backend, Adapter: ad, Store: st, Policy: pol,
-		Lang: a.lang, FreeBytes: a.freeBytes, Now: a.now, Proxy: a.res.Mode == config.ModeProxy,
+		Lang: a.lang, FreeBytes: a.freeBytes, Now: a.now, Proxy: a.res.Mode == config.ModeProxy, Unconnected: !connected,
 	}, nil
 }
 

@@ -20,6 +20,7 @@ func NewOpID() string {
 
 // Begin writes op to the journal before it is sent.
 func (s *Store) Begin(op adapter.Op) error {
+	op.Account = s.owner()
 	b, err := json.Marshal(op)
 	if err != nil {
 		return err
@@ -36,7 +37,8 @@ func (s *Store) End(op adapter.Op) error {
 	return err
 }
 
-// Pending returns the ops still in the journal, oldest first.
+// Pending returns the ops still in the journal, oldest first. An op of
+// another account stays there untouched: only that account can settle it.
 func (s *Store) Pending() ([]adapter.Op, error) {
 	ents, err := os.ReadDir(s.Meta("ops"))
 	if err != nil {
@@ -52,7 +54,7 @@ func (s *Store) Pending() ([]adapter.Op, error) {
 			return nil, err
 		}
 		var op adapter.Op
-		if json.Unmarshal(b, &op) == nil {
+		if json.Unmarshal(b, &op) == nil && s.Owns(op.Account) {
 			out = append(out, op)
 		}
 	}

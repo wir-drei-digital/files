@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -48,6 +49,29 @@ type Account struct {
 	Storage     string   `json:"storage,omitempty"`
 	// ConnectionID names the platform connection (proxy mode only).
 	ConnectionID string `json:"connection_id,omitempty"`
+	// Connected is false for a storage the actor has not connected (proxy
+	// mode only); absent means connected.
+	Connected *bool `json:"connected,omitempty"`
+}
+
+// Identity names who is signed in where, <backend>:<host and path>/<login>,
+// or "" without a login. Copies belong to it: the name of an account stays
+// the same when somebody else signs in under it.
+func (a *Account) Identity() string {
+	if a.Login == "" {
+		return ""
+	}
+	at := a.Server
+	if u, err := url.Parse(a.Server); err == nil && u.Host != "" {
+		at = u.Host + strings.TrimSuffix(u.Path, "/")
+	}
+	return a.Backend + ":" + strings.ToLower(at+"/"+a.Login)
+}
+
+// Connected reports whether the account may send requests. Only proxy mode
+// knows accounts that are listed but not connected.
+func (r *Resolved) Connected(a *Account) bool {
+	return r.Mode != ModeProxy || a.Connected == nil || *a.Connected
 }
 
 // File is the config file.

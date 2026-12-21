@@ -101,6 +101,9 @@ func (a *app) authStatus(cmd *cobra.Command) error {
 		cs := &copies.Store{Root: a.res.CopiesRoot(n, acct), Account: n}
 		if a.res.Mode == config.ModeProxy {
 			r.Connection = conn.Effective(cs, true, now).State
+			if !a.res.Connected(acct) {
+				r.Connection = conn.NotConnected
+			}
 		} else {
 			kind, found := a.credentialInfo(n, acct)
 			switch {

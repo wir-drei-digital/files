@@ -378,6 +378,19 @@ func (a *Account) Drop(ctx context.Context, args []string) (*DropReport, error) 
 				}
 				a.Store.Delete(f.Path)
 				rep.Results = append(rep.Results, Result{Path: f.Path, Result: "ok"})
+			case copies.StateOtherAccount:
+				// Unchanged since the other account pulled it: the storage has
+				// it. Anything else is that account's unwritten work.
+				if sum, _, err := copies.Hash(a.Store.Local(f.Path)); err != nil || sum != f.Record.SHA256 {
+					rep.Results = append(rep.Results, Result{Path: f.Path, Kind: errs.Refused, Reason: "modified_copy", Details: map[string]any{"state": f.State}})
+					continue
+				}
+				if err := os.Remove(a.Store.Local(f.Path)); err != nil && !os.IsNotExist(err) {
+					rep.Results = append(rep.Results, Result{Path: f.Path, Kind: errs.LocalBusy, Reason: "open_file"})
+					continue
+				}
+				a.Store.Delete(f.Path)
+				rep.Results = append(rep.Results, Result{Path: f.Path, Result: "ok"})
 			case copies.StateMissing:
 				if _, renamed := ov.Renamed[f.Path]; renamed {
 					rep.Results = append(rep.Results, Result{Path: f.Path, Kind: errs.Refused, Reason: "modified_copy"})

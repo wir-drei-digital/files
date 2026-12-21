@@ -70,7 +70,10 @@ func (r *Record) RemotePath() string {
 type Store struct {
 	Root    string
 	Account string
-	Now     func() time.Time
+	// Identity is who is signed in (config.Account.Identity), "" when that is
+	// not known. Records carry it.
+	Identity string
+	Now      func() time.Time
 }
 
 // Open prepares the meta folders.
@@ -82,6 +85,27 @@ func Open(root, account string) (*Store, error) {
 		}
 	}
 	return s, nil
+}
+
+func (s *Store) owner() string {
+	if s.Identity != "" {
+		return s.Identity
+	}
+	return s.Account
+}
+
+// Owns reports whether a record or a journal entry with this owner belongs to
+// whoever is signed in now. An identity contains a colon, an account name
+// never does: v0.1.0 wrote the name, which counts as this account's own.
+// Without a known identity nobody can be told apart.
+func (s *Store) Owns(owner string) bool {
+	switch {
+	case owner == "" || owner == s.Account:
+		return true
+	case strings.Contains(owner, ":"):
+		return s.Identity == "" || owner == s.Identity
+	}
+	return false
 }
 
 // Meta returns a path under .files.
@@ -136,7 +160,7 @@ func (s *Store) Get(remote string) (rec *Record, twin *Record, err error) {
 
 // Put writes a record atomically.
 func (s *Store) Put(r *Record) error {
-	r.Account = s.Account
+	r.Account = s.owner()
 	b, err := json.Marshal(r)
 	if err != nil {
 		return err
