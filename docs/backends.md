@@ -19,11 +19,21 @@ Tested against Nextcloud 35 (`e2e/nextcloud/`, also in CI) with team folders
   within the same second, so a stale tag can pass. files waits out the second
   before it trusts a tag it read or wrote, and compares the size as well.
   **Residual risk:** a person's save in the same second as the agent's write,
-  with exactly the same size, goes unnoticed. Nextcloud's versions keep the
-  overwritten state.
+  with exactly the same size, goes unnoticed, and stays so: the next `pull`
+  keeps the old copy, and a later `push` replaces their text. Nextcloud's
+  versions keep the overwritten state.
+- **`changed` without a change.** Nextcloud also gives a file a new ETag when
+  somebody only locks and unlocks it or opens it in the text editor. A `push`
+  then ends with `changed` although the bytes are the same.
 - **Open documents.** A file a person has locked, or has open in an online
-  office editor, ends a `push` or `mv` with `locked`; nothing is written.
-- **Team folders and shares** are roots: they never move.
+  office editor, ends a `push` or `mv` with `locked`; nothing is written. Two
+  writes at the same moment can end one of them with `locked` too; that lock is
+  gone at once, so try again.
+- **Team folders and shares** are roots: they never move. In a folder shared
+  with the right to change but not to create, `push` ends with `forbidden`,
+  although `info` says `writable`.
+- **`gone`** also means «no longer visible»: a share was taken back, or the
+  file moved to where the account sees nothing.
 - **Search** looks at names only (`SEARCH` on `displayname`), across the
   person's own files, team folders and shares. Nextcloud matches case only in
   ASCII on some databases. Content search is not available.
