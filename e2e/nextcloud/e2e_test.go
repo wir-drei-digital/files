@@ -226,6 +226,29 @@ func TestLoginAndNamesThatNeedEscaping(t *testing.T) {
 	}
 }
 
+// Nextcloud's own Apache compresses longer text for whoever accepts it and
+// answers with another ETag ("<tag>-gzip"). Such documents are pulled and
+// written back like any other.
+func TestLongTextDocuments(t *testing.T) {
+	s := newSandbox(t, secret(t, "daniel"))
+	michael(t, "MKCOL", s.root, "")
+	t.Cleanup(func() { michael(t, "DELETE", s.root, "") })
+	body := strings.Repeat("Zeile mit Text, die sich gut packen lässt.\n", 900)
+	for _, name := range []string{"lang.txt", "lang.html", "lang.json", "lang.xml", "lang.md", "lang.csv", "lang.svg"} {
+		f := s.root + "/" + name
+		michael(t, "PUT", f, body)
+		want(t, s.files("pull", f), 0, "ok")
+		if b, _ := os.ReadFile(s.local(f)); string(b) != body {
+			t.Fatalf("%s: copy has %d bytes, want %d", name, len(b), len(body))
+		}
+		os.WriteFile(s.local(f), []byte(body+"agent\n"), 0o644)
+		want(t, s.files("push", f), 0, "ok")
+		if _, got := michael(t, "GET", f, ""); got != body+"agent\n" {
+			t.Fatalf("%s: after the push %d bytes", name, len(got))
+		}
+	}
+}
+
 // A revoked app password: after the first 401 ten more calls send nothing
 // (Review Focus 8).
 func TestRevokedPasswordStopsAtTheFirst401(t *testing.T) {

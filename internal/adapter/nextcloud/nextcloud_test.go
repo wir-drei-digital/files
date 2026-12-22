@@ -136,6 +136,14 @@ func TestLoginsThatNeedEscaping(t *testing.T) {
 	}
 }
 
+func TestTrimTag(t *testing.T) {
+	for in, want := range map[string]string{`"abc"`: "abc", "abc": "abc", `W/"abc"`: "abc", `"abc-gzip"`: "abc-gzip", "": ""} {
+		if got := trimTag(in); got != want {
+			t.Errorf("%s: got %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestSearchLiteralIsEscaped(t *testing.T) {
 	if got := likeLiteral(`100% sicher_v2 & <x>`); got != `100\% sicher\_v2 &amp; &lt;x&gt;` {
 		t.Fatalf("got %q", got)

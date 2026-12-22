@@ -288,7 +288,7 @@ func (a *Adapter) propfind(ctx context.Context, p, depth string) ([]item, time.T
 	return items, date, err
 }
 
-func trimTag(v string) string { return strings.TrimPrefix(strings.Trim(v, `"`), "W/") }
+func trimTag(v string) string { return strings.Trim(strings.TrimPrefix(v, "W/"), `"`) }
 
 func (a *Adapter) entry(it item) adapter.Entry {
 	pr := it.p
@@ -513,7 +513,10 @@ func (a *Adapter) Download(ctx context.Context, p string, w io.Writer) (adapter.
 				return adapter.Entry{}, err
 			}
 		}
-		resp, err := a.do(ctx, http.MethodGet, a.fileURL(p), nil, map[string]string{"If-Match": st.Version})
+		// identity: a server that compresses answers with another ETag
+		// (Apache: "<tag>-gzip"), and the bytes would not be the file's.
+		resp, err := a.do(ctx, http.MethodGet, a.fileURL(p), nil,
+			map[string]string{"If-Match": st.Version, "Accept-Encoding": "identity"})
 		if err != nil {
 			return adapter.Entry{}, err
 		}
