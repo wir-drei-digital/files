@@ -61,9 +61,10 @@ const (
 
 // Routes are every route the adapter sends to, for the guard. basePath is
 // the path of the server address ("" or "/nextcloud"), user the WebDAV user.
+// The guard matches decoded paths, so the login goes in as it is, not escaped.
 func Routes(basePath, user string) []guard.Route {
 	b := regexp.QuoteMeta(strings.TrimSuffix(basePath, "/"))
-	u := regexp.QuoteMeta(url.PathEscape(user))
+	u := regexp.QuoteMeta(user)
 	files := b + "/" + davFiles + u + "(/.*)?"
 	upload := b + "/" + davUploads + u + "/files-[0-9a-z]+"
 	return []guard.Route{

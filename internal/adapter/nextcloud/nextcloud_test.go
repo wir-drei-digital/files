@@ -85,6 +85,57 @@ func TestRoutesStayInTheUsersArea(t *testing.T) {
 	}
 }
 
+// A login may hold characters the address escapes (a space, an apostrophe, an
+// umlaut from LDAP). The guard sees the decoded path, so every request the
+// adapter builds for such a login has to match its routes, and no other
+// login's area does.
+func TestLoginsThatNeedEscaping(t *testing.T) {
+	for _, login := range []string{"daniel", "anna@example.ch", "Anna Muster", "o'brien", "Jörg", "a,b", "50%", "a%20b", "x+y", "a.b"} {
+		g := &guard.Guard{Routes: Routes("/nextcloud", login)}
+		st, err := copies.Open(t.TempDir(), "nc")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := httpx.New(httpx.Options{Base: "https://cloud.example.ch/nextcloud", Routes: Routes("/nextcloud", login),
+			AllowCustomBase: true, Store: st})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := New(c, Options{User: login})
+		file, upload := a.fileURL("Brand/Ä Bericht, 50% #1.docx"), a.uploadURL("files-abc123", "")
+		for _, tc := range []struct {
+			method, url string
+			hdr         map[string]string
+		}{
+			{"PROPFIND", a.fileURL(""), nil},
+			{"GET", file, nil},
+			{"MKCOL", file, nil},
+			{"MKCOL", upload, nil},
+			{"PUT", a.uploadURL("files-abc123", "00001"), nil},
+			{"DELETE", upload, nil},
+			{"MOVE", a.uploadURL("files-abc123", ".file"), map[string]string{"Destination": file, "If": "<" + file + `> (["abc"])`}},
+			{"MOVE", file, map[string]string{"Destination": a.fileURL("b.docx"), "Overwrite": "F"}},
+		} {
+			req, err := http.NewRequest(tc.method, tc.url, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for k, v := range tc.hdr {
+				req.Header.Set(k, v)
+			}
+			if err := g.Check(req); err != nil {
+				t.Errorf("login %q: %s %s refused: %v", login, tc.method, tc.url, err)
+			}
+			for _, other := range []string{"anna", "aXb", "a b", login + "x"} {
+				og := &guard.Guard{Routes: Routes("/nextcloud", other)}
+				if err := og.Check(req); err == nil {
+					t.Errorf("login %q reached the area of %q: %s", other, login, tc.url)
+				}
+			}
+		}
+	}
+}
+
 func TestSearchLiteralIsEscaped(t *testing.T) {
 	if got := likeLiteral(`100% sicher_v2 & <x>`); got != `100\% sicher\_v2 &amp; &lt;x&gt;` {
 		t.Fatalf("got %q", got)

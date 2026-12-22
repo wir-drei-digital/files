@@ -75,16 +75,21 @@ type sandbox struct {
 }
 
 func newSandbox(t *testing.T, appPassword string) *sandbox {
+	return newSandboxFor(t, "daniel", appPassword)
+}
+
+func newSandboxFor(t *testing.T, login, appPassword string) *sandbox {
+	t.Helper()
 	if os.Getenv("FILES_LIVE") != "1" {
 		t.Skip("FILES_LIVE=1 runs against the e2e Nextcloud")
 	}
 	up, _ := url.Parse(base())
 	s := &sandbox{t: t, bin: build(t, "proxyonly"), dir: t.TempDir(), up: &countUpstream{}}
-	px := httptest.NewServer(proxy.New(proxy.Config{Upstream: up, Login: "daniel", Secret: appPassword, Transport: s.up}))
+	px := httptest.NewServer(proxy.New(proxy.Config{Upstream: up, Login: login, Secret: appPassword, Transport: s.up}))
 	t.Cleanup(px.Close)
 	s.copies = filepath.Join(s.dir, "copies")
 	cfg := map[string]any{"default_account": "nc", "accounts": map[string]any{"nc": map[string]any{
-		"backend": "nextcloud", "server": px.URL, "login": "daniel", "copies": s.copies}}}
+		"backend": "nextcloud", "server": px.URL, "login": login, "copies": s.copies}}}
 	b, _ := json.Marshal(cfg)
 	os.WriteFile(filepath.Join(s.dir, "accounts.json"), b, 0o600)
 	r := make([]byte, 4)
@@ -189,6 +194,36 @@ func TestOrganizeNeverOverwrites(t *testing.T) {
 	want(t, s.files("pull", "Vorlagen/Briefvorlage.txt"), 0, "ok")
 	os.WriteFile(s.local("Vorlagen/Briefvorlage.txt"), []byte("changed"), 0o644)
 	want(t, s.files("push", "Vorlagen/Briefvorlage.txt"), 1, "forbidden")
+}
+
+// A login the address has to escape (space, apostrophe) and names full of
+// reserved characters do everything: list, new folder, new document, change,
+// move, an upload in several chunks.
+func TestLoginAndNamesThatNeedEscaping(t *testing.T) {
+	const login = "Anna O'Muster"
+	s := newSandboxFor(t, login, secret(t, login))
+	t.Cleanup(func() { michael(t, "DELETE", s.root, "") })
+	want(t, s.files("ls", "Brand"), 0, "")
+	want(t, s.files("mkdir", s.root), 0, "")
+	f := s.root + "/Ä Bericht, 50% #1 (Anna's).txt"
+	os.MkdirAll(filepath.Dir(s.local(f)), 0o755)
+	os.WriteFile(s.local(f), []byte("v1\n"), 0o644)
+	want(t, s.files("push", f), 0, "ok")
+	os.WriteFile(s.local(f), []byte("v2\n"), 0o644)
+	want(t, s.files("push", f), 0, "ok")
+	if code, got := michael(t, "GET", f, ""); got != "v2\n" {
+		t.Fatalf("after the push: %d %q", code, got)
+	}
+	g := s.root + "/Büro & Co = 100%.txt"
+	want(t, s.files("mv", f, g), 0, "moved")
+	want(t, s.files("info", g), 0, "")
+	big := s.root + "/gross, 1.bin"
+	body := bytes.Repeat([]byte("0123456789abcdef"), 12<<20/16)
+	os.WriteFile(s.local(big), body, 0o644)
+	want(t, s.files("push", big), 0, "ok")
+	if _, got := michael(t, "GET", big, ""); got != string(body) {
+		t.Fatalf("large file came back with %d bytes", len(got))
+	}
 }
 
 // A revoked app password: after the first 401 ten more calls send nothing

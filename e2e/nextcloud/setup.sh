@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Seeds the e2e Nextcloud (compose.yaml): users daniel and michael, team
+# Seeds the e2e Nextcloud (compose.yaml): users daniel, michael and Anna O'Muster, team
 # folders Brand (both), Finance (michael only) and Vorlagen (read only), a
 # folder of michael's shared to daniel, and one app password per user in
 # e2e/nextcloud/.state/ (gitignored). Safe to run again.
@@ -10,6 +10,10 @@ base="http://127.0.0.1:${port}"
 state=.state
 mkdir -p "$state"
 chmod 700 "$state"
+
+# A login the address has to escape, as LDAP hands them out.
+spaced="Anna O'Muster"
+enc() { python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$1"; }
 
 occ() { docker compose exec -T -u www-data nextcloud php occ "$@"; }
 dc_env() { docker compose exec -T -u www-data -e "OC_PASS=$1" nextcloud php occ "${@:2}"; }
@@ -26,7 +30,7 @@ occ app:list --output=json | grep -q '"groupfolders"' || occ app:install groupfo
 occ app:enable groupfolders >/dev/null
 occ app:enable files_lock >/dev/null 2>&1 || true
 
-for u in daniel michael; do
+for u in daniel michael "$spaced"; do
   pw_file="$state/$u.password"
   [ -s "$pw_file" ] || head -c 24 /dev/urandom | base64 | tr -d '/+=' >"$pw_file"
   pw=$(cat "$pw_file")
@@ -40,6 +44,7 @@ occ group:add e2e-all >/dev/null 2>&1 || true
 occ group:add e2e-finance >/dev/null 2>&1 || true
 occ group:adduser e2e-all daniel >/dev/null 2>&1 || true
 occ group:adduser e2e-all michael >/dev/null 2>&1 || true
+occ group:adduser e2e-all "$spaced" >/dev/null 2>&1 || true
 occ group:adduser e2e-finance michael >/dev/null 2>&1 || true
 
 folder_id() { occ groupfolders:list --output=json | python3 -c "import json,sys; print(next((str(f['id']) for f in json.load(sys.stdin) if f['mountPoint']=='$1'), ''))"; }
@@ -71,9 +76,9 @@ if ! grep -q '"share_with":"daniel"' <<<"$shares"; then
     "$base/ocs/v2.php/apps/files_sharing/api/v1/shares"
 fi
 
-for u in daniel michael; do
+for u in daniel michael "$spaced"; do
   ap="$state/$u.apppassword"
-  if [ ! -s "$ap" ] || [ "$(curl -s -o /dev/null -w '%{http_code}' -u "$u:$(cat "$ap")" -X PROPFIND "$base/remote.php/dav/files/$u/")" != 207 ]; then
+  if [ ! -s "$ap" ] || [ "$(curl -s -o /dev/null -w '%{http_code}' -u "$u:$(cat "$ap")" -X PROPFIND "$base/remote.php/dav/files/$(enc "$u")/")" != 207 ]; then
     curl -fsS -u "$u:$(cat "$state/$u.password")" -H 'OCS-APIRequest: true' \
       "$base/ocs/v2.php/core/getapppassword?format=json" |
       python3 -c 'import json,sys; print(json.load(sys.stdin)["ocs"]["data"]["apppassword"])' >"$ap"
